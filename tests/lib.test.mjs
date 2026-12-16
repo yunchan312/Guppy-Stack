@@ -8,6 +8,7 @@ import { completeStage, failsSincePremise, rewindTo } from '../skills/guppy-stac
 import { PLAYBOOKS, findPlaybook } from '../skills/guppy-stack/scripts/lib/playbooks.mjs';
 
 const STAGE_KEYS = PLAYBOOKS.fix.stages.map((stage) => stage.key);
+import { keywordsOf } from '../skills/guppy-stack/scripts/lib/keywords.mjs';
 import { parseArgs } from '../skills/guppy-stack/scripts/lib/util.mjs';
 
 test('scope globs: ** crosses folders, * stays in one, a trailing slash covers the folder', () => {
@@ -78,7 +79,7 @@ const runState = (overrides = {}) => ({
   log: [{ ms: 1_000, text: '실행 시작' }],
   ...overrides,
 });
-const files = (overrides = {}) => ({ diagnosis: '', solution: '', fix: '', verify: '', retro: '', premise: '', evidence: [], ...overrides });
+const files = (overrides = {}) => ({ doc: '', verify: '', evidence: [], ...overrides });
 
 test('a running report refreshes itself and escapes the goal', () => {
   const html = renderReport(runState(), files(), { nowMs: 61_000 });
@@ -90,7 +91,7 @@ test('a running report refreshes itself and escapes the goal', () => {
 
 test('a finished report stops refreshing and shows the retrospective', () => {
   const state = runState({ status: 'completed', stage: 'retro', stages: Object.fromEntries(STAGE_KEYS.map((key) => [key, { status: 'done' }])) });
-  const html = renderReport(state, files({ retro: '## 예상과 어긋난 점\n없음' }), { nowMs: 99_000 });
+  const html = renderReport(state, files({ doc: '## 예상과 어긋난 점\n없음' }), { nowMs: 99_000 });
   assert.equal(html.includes('http-equiv="refresh"'), false);
   assert.match(html, /예상과 어긋난 점/);
 });
@@ -152,4 +153,38 @@ test('parseArgs keeps repeated flags as a list and bare flags as true', () => {
   assert.deepEqual(flags.scope, ['a', 'b']);
   assert.equal(flags.human, true);
   assert.equal(flags.name, 'x');
+});
+
+const openZones = (html) => [...html.matchAll(/<details class="zone" id="([\w-]+)" open>/g)].map((match) => match[1]);
+
+test('the report shows the summary on top and folds every other section', () => {
+  const doc = '## 요약\n- 할인율을 나누지 않았다\n\n## 진단\nRoot cause: A because B\n\n## 바꾼 것\n';
+  const html = renderReport(runState({ status: 'completed', attempts: [{ n: 1, ms: 1, result: 'pass', failures: [], checks: [] }] }), files({ doc }), { nowMs: 61_000 });
+  const [top, rest] = html.split('</header>');
+  assert.match(top, /할인율을 나누지 않았다/);
+  assert.match(top, />PASS</);
+  assert.doesNotMatch(rest, /할인율을 나누지 않았다/);
+  assert.match(rest, /<summary>진단<\/summary>/);
+  assert.deepEqual(openZones(html), [], 'a finished report starts fully folded');
+});
+
+test('a running report opens only the part the current stage works on', () => {
+  const doc = '## 요약\n\n## 진단\n\n## 고른 안\n정함\n\n## 기각한 안\n\n## 되돌릴 조건\n';
+  const at = (stage) => openZones(renderReport(runState({ stage, stages: stages(stage) }), files({ doc }), { nowMs: 61_000 }));
+  assert.deepEqual(at('goal'), ['goal']);
+  assert.deepEqual(at('investigate'), ['hypotheses']);
+  assert.deepEqual(at('diagnosis'), ['doc-1']);
+  assert.deepEqual(at('solution'), ['doc-3'], 'the first section still to write');
+  assert.deepEqual(at('verify'), ['verify']);
+  assert.match(renderReport(runState(), files({ doc }), { nowMs: 61_000 }), /아직 요약이 없습니다\. 지금 단계: 가설 검증/);
+});
+
+test('the improvement playbook is called 개선제안 and still answers to its old names', () => {
+  assert.equal(PLAYBOOKS.improve.label, '개선제안');
+  for (const name of ['개선제안', '개선', '개선하기', 'improve']) assert.equal(findPlaybook(name)?.key, 'improve', name);
+});
+
+test('keywords are file names first, then words without particles, at most twelve', () => {
+  assert.deepEqual(keywordsOf('쿠폰을 쓰면 쿠폰이 0원 src/discount.mjs:3 PASS/FAIL'), ['discount.mjs', '쿠폰', '쓰면', '0원', 'PASS', 'FAIL']);
+  assert.equal(keywordsOf(Array.from({ length: 20 }, (_, i) => `낱말${i}`).join(' ')).length, 12);
 });

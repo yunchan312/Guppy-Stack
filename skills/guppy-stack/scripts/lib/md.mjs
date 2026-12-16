@@ -3,6 +3,26 @@
 export const escapeHtml = (text) =>
   String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+/**
+ * Split a document at its `##` headings. A `##` line inside a code fence is quoted text, not a heading.
+ * `preamble` is whatever comes before the first heading.
+ */
+export function splitSections(source) {
+  const chunks = [{ heading: null, lines: [] }];
+  let fenced = false;
+  for (const line of String(source ?? '').replace(/\r\n/g, '\n').split('\n')) {
+    if (/^\s*```[^`]*$/.test(line)) fenced = !fenced;
+    const heading = fenced ? null : line.match(/^##(?!#)\s*(.+?)\s*$/);
+    if (heading) chunks.push({ heading: heading[1], lines: [] });
+    else chunks.at(-1).lines.push(line);
+  }
+  const [first, ...rest] = chunks.map(({ heading, lines }) => ({ heading, body: lines.join('\n').trim() }));
+  return { preamble: first.body, sections: rest };
+}
+
+export const joinSections = ({ preamble, sections }) =>
+  [...(preamble ? [preamble] : []), ...sections.map(({ heading, body }) => (body ? `## ${heading}\n\n${body}` : `## ${heading}`))].map((part) => `${part}\n`).join('\n');
+
 const SAFE_URL = /^(https?:\/\/|\.{0,2}\/|[\w.-]+\/)[^\s"'<>]*$/;
 
 function inline(raw) {

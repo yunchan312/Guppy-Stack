@@ -1,5 +1,7 @@
-import { playbookOf, stageLabel, stageSpec } from './playbooks.mjs';
-import { escapeHtml as e, renderMarkdown } from './md.mjs';
+import { SUMMARY, playbookOf, stageLabel, stageOfType, stageSpec } from './playbooks.mjs';
+import { changedFiles, sectionBody } from './gates.mjs';
+import { escapeHtml as e, renderMarkdown, splitSections } from './md.mjs';
+import { verdictOf } from './rundoc.mjs';
 
 const REFRESH_SECONDS = 5;
 
@@ -27,11 +29,15 @@ export function duration(ms) {
   return `${s}초`;
 }
 
-const section = (id, title, body, note = '') =>
-  `<section id="${id}"><h2>${e(title)}${note ? ` <span class="note">${e(note)}</span>` : ''}</h2>${body}</section>`;
+/** One folded part of the page. Everything below the top card is one of these. */
+const zone = (id, title, body, note = '') => ({ id, title, body, note });
+const renderZone = ({ id, title, body, note }, openId) =>
+  `<details class="zone" id="${id}"${id === openId ? ' open' : ''}><summary>${e(title)}${note ? ` <span class="note">${e(note)}</span>` : ''}</summary>${body}</details>`;
 const empty = (text) => `<p class="empty">${e(text)}</p>`;
 const list = (items) => (items.length ? `<ul>${items.map((item) => `<li>${e(item)}</li>`).join('')}</ul>` : empty('없음'));
 const badge = (kind, text) => `<span class="badge ${kind}">${e(text)}</span>`;
+
+const isLive = (state) => state.status === 'running' || state.status === 'paused';
 
 function stepper(state) {
   const items = playbookOf(state).stages.map(({ key, label }, index) => {
@@ -42,28 +48,31 @@ function stepper(state) {
   return `<ol class="stepper">${items.join('')}</ol>`;
 }
 
-function header(state, nowMs) {
-  const endMs = state.status === 'running' || state.status === 'paused' ? nowMs : state.updatedMs;
+function header(state, doc, nowMs) {
+  const endMs = isLive(state) ? nowMs : state.updatedMs;
   const reason = state.statusReason ? `<p class="reason">${e(state.statusReason)}</p>` : '';
+  const stage = state.status === 'completed' ? '끝' : stageLabel(state, state.stage);
+  const verdict = verdictOf(state, doc);
+  const summary = sectionBody(doc, SUMMARY);
   return `<header>
-  <div class="top">${badge(state.status, STATUS_TEXT[state.status] ?? state.status)}${badge('playbook', playbookOf(state).label)}<span class="meta">${e(state.id)}</span></div>
+  <div class="top">${badge(state.status, STATUS_TEXT[state.status] ?? state.status)}${badge('playbook', playbookOf(state).label)}${verdict ? badge(verdict === 'PASS' ? 'ok' : 'bad', verdict) : ''}<span class="meta">${e(state.id)}</span></div>
   <h1>${e(state.goal)}</h1>
   ${reason}
+  ${summary ? `<div class="md summary">${renderMarkdown(summary)}</div>` : empty(`아직 요약이 없습니다. 지금 단계: ${stage}`)}
   <dl class="facts">
-    <div><dt>현재 단계</dt><dd>${e(state.status === 'completed' ? '끝' : stageLabel(state, state.stage))}</dd></div>
+    <div><dt>현재 단계</dt><dd>${e(stage)}</dd></div>
     <div><dt>경과</dt><dd>${e(duration(endMs - state.createdMs))}</dd></div>
     <div><dt>확인 시도</dt><dd>${state.attempts.length}회</dd></div>
     <div><dt>사람 개입</dt><dd>${state.humanInterventions}회</dd></div>
-    <div><dt>작업 폴더</dt><dd><code>${e(state.cwd)}</code></dd></div>
-    <div><dt>갱신</dt><dd>${e(dateTime(nowMs))}</dd></div>
   </dl>
   ${stepper(state)}
 </header>`;
 }
 
-function goalSection(state) {
+function goalZone(state) {
   const { brief, checks, red } = state;
-  if (!brief.symptom && !brief.repro) return section('goal', '목표', empty('아직 정리되지 않았습니다.'));
+  const folder = `<h3>작업 폴더</h3><p><code>${e(state.cwd)}</code></p>`;
+  if (!brief.symptom && !brief.repro) return zone('goal', '목표와 검사', `${folder}${stageOfType(state, 'brief') ? empty('아직 정리되지 않았습니다.') : ''}`);
   const isFix = playbookOf(state).key === 'fix';
   const repro = brief.repro ? `<h3>${isFix ? '재현 방법' : '확인 방법'}</h3><p>${e(brief.repro)}${brief.manualRepro ? ' <span class="note">(수동 재현)</span>' : ''}</p>` : '';
   const checkRows = checks
@@ -76,10 +85,10 @@ function goalSection(state) {
   const checkTable = checks.length
     ? `<h3>검사</h3><table><thead><tr><th>이름</th><th>종류</th><th>명령</th><th>변경 전 결과</th></tr></thead><tbody>${checkRows}</tbody></table>`
     : '';
-  return section(
+  return zone(
     'goal',
-    '목표',
-    `<h3>${isFix ? '증상' : '할 일'}</h3><p>${e(brief.symptom)}</p>
+    '목표와 검사',
+    `${folder}<h3>${isFix ? '증상' : '할 일'}</h3><p>${e(brief.symptom)}</p>
 ${repro}
 <h3>건드려도 되는 범위</h3>${list(brief.scope)}
 <h3>완료 기준</h3>${list(brief.done)}
@@ -87,8 +96,8 @@ ${checkTable}${red?.skipped ? `<p class="warn">수정 전 실패 확인을 건�
   );
 }
 
-function hypothesesSection(state) {
-  if (state.hypotheses.length === 0) return section('hypotheses', '가설', empty('아직 가설이 없습니다.'));
+function hypothesesZone(state) {
+  if (state.hypotheses.length === 0) return zone('hypotheses', '가설', empty('아직 가설이 없습니다.'));
   const rows = state.hypotheses
     .map(
       (h) => `<tr class="h-${h.status}">
@@ -96,23 +105,38 @@ function hypothesesSection(state) {
   <td>${badge(`h-${h.status}`, HYPOTHESIS_TEXT[h.status] ?? h.status)}</td><td>${renderMarkdown(h.evidence || '')}</td></tr>`,
     )
     .join('');
-  return section(
+  return zone(
     'hypotheses',
     '가설',
     `<div class="scroll"><table class="hyp"><thead><tr><th></th><th>가설</th><th>맞다면 보일 것</th><th>확인 방법</th><th>결과</th><th>증거</th></tr></thead><tbody>${rows}</tbody></table></div>`,
   );
 }
 
-const noteSection = (id, title, text, placeholder) => section(id, title, text.trim() ? `<div class="md">${renderMarkdown(text)}</div>` : empty(placeholder));
+const CHANGES_HEADING = '바꾼 것';
 
-function changesSection(state, files, git, { changes: noteName, title }) {
-  const all = playbookOf(state).allowCommit ? [...new Set([...git.changed, ...(git.committed ?? [])])].sort() : git.changed;
-  const changed = git.git
-    ? `<h3>바뀐 파일</h3>${list(all)}`
-    : '<p class="warn">git 저장소가 아니라 바뀐 파일과 범위를 검사하지 못했습니다.</p>';
-  const text = files[noteName] ?? '';
-  const body = text.trim() ? `<div class="md">${renderMarkdown(text)}</div>${changed}` : empty('아직 바꾸지 않았습니다.');
-  return section('changes', title, body);
+function changedList(state, git) {
+  if (!git.git) return '<p class="warn">git 저장소가 아니라 바뀐 파일과 범위를 검사하지 못했습니다.</p>';
+  return `<h3>바뀐 파일</h3>${list(changedFiles(git, Boolean(playbookOf(state).allowCommit)))}`;
+}
+
+/** Every section of the run's document except the summary, which the top card shows. */
+function docZones(state, doc, git) {
+  return splitSections(doc)
+    .sections.filter(({ heading }) => heading !== SUMMARY)
+    .map(({ heading, body }, index) => {
+      if (!body) return zone(`doc-${index + 1}`, heading, empty('아직 쓰지 않았습니다.'), '비어 있음');
+      return zone(`doc-${index + 1}`, heading, `<div class="md">${renderMarkdown(body)}</div>${heading === CHANGES_HEADING ? changedList(state, git) : ''}`);
+    });
+}
+
+/** While the run is going, the one part the current stage is working on. */
+function openZoneId(state, doc, zones) {
+  if (!isLive(state)) return '';
+  const { type, headings = [] } = stageSpec(state, state.stage)?.gate ?? {};
+  const fixed = { brief: 'goal', hypotheses: 'hypotheses', judged: 'hypotheses', verify: 'verify' }[type];
+  if (fixed) return fixed;
+  const current = headings.find((heading) => !sectionBody(doc, heading)) ?? headings[0];
+  return zones.find(({ title, id }) => title === current && id.startsWith('doc-'))?.id ?? '';
 }
 
 function attemptBlock(attempt) {
@@ -132,16 +156,16 @@ function attemptBlock(attempt) {
   return `<div class="attempt"><h3>${attempt.n}차 시도 ${badge(attempt.result === 'pass' ? 'ok' : 'bad', attempt.result === 'pass' ? '통과' : '실패')} <span class="note">${e(clock(attempt.ms))}</span></h3>${failures}${table}${outputs}</div>`;
 }
 
-function verifySection(state, files) {
+function verifyZone(state, files) {
   const attempts = state.attempts.map(attemptBlock).join('');
   const report = files.verify.trim() ? `<h3>verifier 보고</h3><div class="md">${renderMarkdown(files.verify)}</div>` : '';
   const notRun = state.checks.length === 0 ? '<p class="warn">명령으로 돌린 검사가 없습니다. 증거 파일로만 판정합니다.</p>' : '';
   const body = attempts || report ? `${attempts}${report}${notRun}` : empty('아직 확인하지 않았습니다.');
-  return section('verify', stageSpec(state, 'verify')?.label ?? '확인', body);
+  return zone('verify', stageSpec(state, 'verify')?.label ?? '확인', body);
 }
 
-function evidenceSection(files) {
-  if (files.evidence.length === 0) return '';
+function evidenceZone(files) {
+  if (files.evidence.length === 0) return null;
   const items = files.evidence
     .map((name) => {
       const href = `evidence/${encodeURIComponent(name)}`;
@@ -151,11 +175,11 @@ function evidenceSection(files) {
         : `<p><a href="${href}">${e(name)}</a></p>`;
     })
     .join('');
-  return section('evidence', '증거', `<div class="evidence">${items}</div>`);
+  return zone('evidence', '증거', `<div class="evidence">${items}</div>`, `${files.evidence.length}개`);
 }
 
-function childrenSection(state, terminals) {
-  if (state.children.length === 0) return '';
+function childrenZone(state, terminals) {
+  if (state.children.length === 0) return null;
   const byAddress = new Map(terminals.map((terminal) => [terminal.address, terminal]));
   const rows = state.children
     .map((child) => {
@@ -165,16 +189,17 @@ function childrenSection(state, terminals) {
       return `<tr><td>${e(child.name)}</td><td>${e(ROLE_TEXT[child.role] ?? child.role)}</td><td>${e(child.address ?? '')}</td><td>${e(status)}</td><td>${e(child.task)}</td><td>${report}</td></tr>`;
     })
     .join('');
-  return section(
+  return zone(
     'children',
     '하위 에이전트',
     `<div class="scroll"><table><thead><tr><th>이름</th><th>역할</th><th>터미널</th><th>상태</th><th>맡은 일</th><th>보고</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+    `${state.children.length}개`,
   );
 }
 
-function logSection(state) {
+function logZone(state, nowMs) {
   const rows = state.log.map((entry) => `<li><time>${e(clock(entry.ms))}</time> ${e(entry.text)}</li>`).join('');
-  return section('log', '기록', `<ol class="log">${rows}</ol>`);
+  return zone('log', '기록', `<ol class="log">${rows}</ol>`, `갱신 ${dateTime(nowMs)}`);
 }
 
 const CSS = `
@@ -183,9 +208,8 @@ const CSS = `
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard","Noto Sans KR",sans-serif}
 main{max-width:1040px;margin:0 auto;padding:28px 20px 80px}
-header,section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px 22px;margin-bottom:16px}
+header,.zone{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px 22px;margin-bottom:16px}
 h1{font-size:22px;line-height:1.4;margin:10px 0 4px}
-h2{font-size:17px;margin:0 0 12px}
 h3{font-size:14px;margin:18px 0 6px;color:var(--mute);font-weight:600}
 h4,h5,h6{font-size:14px;margin:14px 0 4px}
 p{margin:6px 0}ul,ol{margin:6px 0;padding-left:22px}
@@ -208,33 +232,32 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;v
 th{font-size:12px;color:var(--mute);font-weight:600;white-space:nowrap}td.id{font-weight:600;white-space:nowrap}
 tr.h-rejected td{color:var(--mute)}.scroll{overflow-x:auto}.hyp{min-width:760px}table.narrow{width:auto;min-width:320px}
 .attempt{border-top:1px solid var(--line);padding-top:4px;margin-top:10px}.attempt:first-child{border-top:0;margin-top:0}
-details{margin-top:8px}details summary{cursor:pointer;color:var(--mute);font-size:13px}
+.summary{font-size:16px;margin:12px 0}
+.zone{padding:0 22px;margin-bottom:8px}.zone[open]{padding-bottom:18px}.zone>summary{cursor:pointer;padding:12px 0;font-size:15px;font-weight:600}
+.zone details{margin-top:8px}.zone details summary{cursor:pointer;color:var(--mute);font-size:13px}
 .evidence{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
 figure{margin:0}figure img{width:100%;border:1px solid var(--line);border-radius:8px}figcaption{font-size:12px;color:var(--mute);overflow-wrap:anywhere}
 .log{list-style:none;padding:0;font-size:14px}.log time{color:var(--mute);font-variant-numeric:tabular-nums;margin-right:8px}
 `;
 
 /**
+ * The page a person reads: the summary on top, everything else folded.
  * @param state   the run state
- * @param files   { diagnosis, solution, fix, verify, retro, premise, evidence: string[] }
+ * @param files   { doc: the run's document, verify: the verifier's report, evidence: string[] }
  * @param extra   { terminals: hc terminals, git: gitFacts, nowMs }
  */
 export function renderReport(state, files, { terminals = [], git = { git: false, changed: [] }, nowMs = Date.now() } = {}) {
-  const live = state.status === 'running' || state.status === 'paused';
-  const refresh = live ? `<meta http-equiv="refresh" content="${REFRESH_SECONDS}">` : '';
-  const body = playbookOf(state).report
-    .map((item) => {
-      if (item === 'goal') return goalSection(state);
-      if (item === 'hypotheses') return hypothesesSection(state);
-      if (item === 'verify') return verifySection(state, files);
-      if (item === 'evidence') return evidenceSection(files);
-      if (item.changes) return changesSection(state, files, git, item);
-      const text = files[item.note] ?? '';
-      // The premise note only exists after two failures in a row.
-      if (item.note === 'premise' && !text.trim()) return '';
-      return noteSection(item.note, item.title, text, '아직 쓰지 않았습니다.');
-    })
-    .join('\n');
+  const refresh = isLive(state) ? `<meta http-equiv="refresh" content="${REFRESH_SECONDS}">` : '';
+  const zones = [
+    goalZone(state),
+    stageOfType(state, 'hypotheses') ? hypothesesZone(state) : null,
+    ...docZones(state, files.doc, git),
+    stageOfType(state, 'verify') ? verifyZone(state, files) : null,
+    evidenceZone(files),
+    childrenZone(state, terminals),
+    logZone(state, nowMs),
+  ].filter(Boolean);
+  const openId = openZoneId(state, files.doc, zones);
   return `<!doctype html>
 <html lang="ko">
 <head>
@@ -246,11 +269,8 @@ ${refresh}
 </head>
 <body>
 <main>
-${header(state, nowMs)}
-${body}
-${noteSection('retro', '회고', files.retro ?? '', '작업이 완료되면 회고를 씁니다.')}
-${childrenSection(state, terminals)}
-${logSection(state)}
+${header(state, files.doc, nowMs)}
+${zones.map((item) => renderZone(item, openId)).join('\n')}
 </main>
 </body>
 </html>

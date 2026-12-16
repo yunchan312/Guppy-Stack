@@ -4,14 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { asList, now, parseArgs, readJSON, writeJSON } from './lib/util.mjs';
+import { asList, now, parseArgs, readJSON, readText, writeFileAtomic, writeJSON } from './lib/util.mjs';
 import { createRun, freshStages, guppyHome, loadRun, resolveRunDir, rewindTo, saveRun, withLog } from './lib/state.mjs';
 import { DEFAULT_PLAYBOOK, PLAYBOOKS, findPlaybook, playbookOf, stageKeys, stageLabel } from './lib/playbooks.mjs';
 import { headSha, takeBaseline } from './lib/scope.mjs';
 import { advance, runChecks } from './lib/advance.mjs';
 import { reportPath, writeReport } from './lib/report.mjs';
 import { blockedReason, hcAvailable, isLive, killTerminal, listTerminals, spawnTerminal } from './lib/hc.mjs';
+import { sectionBody } from './lib/gates.mjs';
+import { readRunDoc, runDocPath, skeleton } from './lib/rundoc.mjs';
 import { stopHook } from './lib/stop-hook.mjs';
+import { materialPath, rebuildWiki, relatedRuns, wikiDir, wikiPagePath } from './lib/wiki.mjs';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROLES = ['investigator', 'fixer', 'verifier'];
@@ -60,7 +63,7 @@ function unflushedRuns(all) {
     .sort()
     .map((id) => ({ dir: path.join(root, id), state: readJSON(path.join(root, id, 'state.json')) }))
     .filter(({ state }) => state && state.createdMs > since && (state.status === 'completed' || state.status === 'halted'))
-    .map(({ dir, state }) => ({ run: state.id, playbook: playbookOf(state).key, status: state.status, goal: state.goal, cwd: state.cwd, dir, retro: fs.existsSync(path.join(dir, 'retro.md')) }));
+    .map(({ dir, state }) => ({ run: state.id, playbook: playbookOf(state).key, status: state.status, goal: state.goal, cwd: state.cwd, dir, page: wikiPagePath(state.id), retro: Boolean(sectionBody(readRunDoc(dir, state), '예상과 어긋난 점')) }));
 }
 
 const commands = {
@@ -78,24 +81,26 @@ const commands = {
       goal,
       cwd,
       playbook: playbook.key,
+      target: flags.target === 'stack' ? 'stack' : 'project',
       sessionId: process.env.CLAUDE_CODE_SESSION_ID,
       terminalId: process.env.HC_TERMINAL_ID,
       baseline: takeBaseline(cwd),
     });
     const report = writeReport(dir, state);
     if (!flags['no-open'] && !process.env.GUPPY_NO_OPEN) openInBrowser(report);
-    return { run: state.id, playbook: playbook.key, guide: path.join(SKILL_DIR, 'playbooks', `${playbook.key}.md`), stages: describeStages(state), cwd, dir, report, herdr: hcAvailable(), git: state.baseline.git };
+    return { run: state.id, playbook: playbook.key, guide: path.join(SKILL_DIR, 'playbooks', `${playbook.key}.md`), stages: describeStages(state), cwd, dir, doc: runDocPath(dir), report, wiki: wikiPagePath(state.id), wikiIndex: path.join(wikiDir(), 'index.md'), related: relatedRuns(cwd, state.id), ...(playbook.key === 'improve' ? { target: state.target, material: materialPath(state) } : {}), herdr: hcAvailable(), git: state.baseline.git };
   },
 
   /** Change the playbook. Only before the first stage closes: after that the run has work shaped by the old one. */
   switch({ flags }) {
     const playbook = pickPlaybook(need(flags, 'to'));
     const reason = need(flags, 'reason');
-    const { state } = mutate(flags, (current) => {
+    const { state } = mutate(flags, (current, dir) => {
       if (current.stage !== stageKeys(current)[0]) fail('첫 단계를 닫은 뒤에는 playbook 을 바꿀 수 없습니다. `halt` 하고 새 실행을 시작하세요.');
       if (playbook.defaultCwd && path.resolve(expandHome(playbook.defaultCwd)) !== current.cwd) fail(`${playbook.label} 은(는) 작업 폴더가 달라 새 실행으로 시작해야 합니다 (\`init --playbook ${playbook.key}\`).`);
       const brief = { ...current.brief, scope: current.brief.scope.length ? current.brief.scope : [...(playbook.defaultScope ?? [])] };
       const switched = { ...current, playbook: playbook.key, stage: playbook.stages[0].key, stages: freshStages(playbook.key, now()), brief };
+      writeFileAtomic(runDocPath(dir), skeleton(playbook.key, readText(runDocPath(dir))));
       return withLog(switched, `playbook 변경 → ${playbook.label} — ${reason}`);
     });
     return { playbook: state.playbook, guide: path.join(SKILL_DIR, 'playbooks', `${state.playbook}.md`), stages: describeStages(state) };
@@ -249,6 +254,7 @@ const commands = {
       run: state.id,
       dir,
       report: reportPath(dir),
+      wiki: wikiPagePath(state.id),
       playbook: playbookOf(state).key,
       status: state.status,
       stage: state.stage,
@@ -263,6 +269,9 @@ const commands = {
     const dir = resolveRunDir(flags.run);
     return { report: writeReport(dir, loadRun(dir)) };
   },
+
+  /** Rebuild every wiki page from the run folders. */
+  wiki: () => rebuildWiki(),
 
   'stop-hook': () => stopHook(),
 };

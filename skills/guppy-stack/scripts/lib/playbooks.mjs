@@ -6,25 +6,26 @@
  *   brief      the goal is written down and the checks behave as expected before any change
  *   hypotheses every hypothesis or question has a prediction and a way to check it
  *   judged     every hypothesis or question has a verdict with evidence
- *   rootCause  a note holds a `Root cause: X because Y` line
- *   sections   a note has every listed `##` section filled in
- *   changes    files changed, all inside the scope, and nothing was committed (unless allowed)
+ *   rootCause  the section holds a `Root cause: X because Y` line
+ *   sections   every listed `##` section of run.md is filled in (`summary` also checks the length of `## 요약`)
+ *   changes    the section says what changed; files changed, all inside the scope, and nothing was committed (unless allowed)
  *   verify     every check exits 0 and the verifier wrote VERDICT: PASS
  */
 
+/** The section people read first. */
+export const SUMMARY = '요약';
 const DECISION = ['고른 안', '기각한 안', '되돌릴 조건'];
 const RETRO_TAIL = ['예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', 'BrainClone'];
-const retro = (first) => ({ key: 'retro', label: '회고', gate: { type: 'sections', file: 'retro', headings: [first, ...RETRO_TAIL] } });
+const retro = (first) => ({ key: 'retro', label: '회고', gate: { type: 'sections', headings: [first, ...RETRO_TAIL], summary: true } });
 
 /** Shared by the flush playbook and by the session retrospective, which ends in a flush. */
 const FLUSH_STAGES = [
-  { key: 'collect', label: 'report 읽기', gate: { type: 'sections', file: 'candidates', headings: ['읽은 report', '새로 넣을 것', '정리할 것', '기록하지 않는 것'] } },
-  { key: 'plan', label: '기록 계획', gate: { type: 'sections', file: 'plan', headings: ['쓸 곳', '정리 방법', '상한과 순서'] } },
-  { key: 'write', label: '기록', gate: { type: 'changes', note: 'fix' } },
+  { key: 'collect', label: 'report 읽기', gate: { type: 'sections', headings: ['읽은 report', '새로 넣을 것', '정리할 것', '기록하지 않는 것'] } },
+  { key: 'plan', label: '기록 계획', gate: { type: 'sections', headings: ['쓸 곳', '정리 방법', '상한과 순서'] } },
+  { key: 'write', label: '기록', gate: { type: 'changes', headings: ['바꾼 것'] } },
   { key: 'verify', label: '규칙 대조', gate: { type: 'verify', retryTo: 'write', premiseTo: 'plan', evidenceWithoutRepro: false } },
-  { key: 'retro', label: '회고', gate: { type: 'sections', file: 'retro', headings: ['기록한 것과 버린 것', '예상과 어긋난 점', 'guppy-stack 개선 제안'] } },
+  { key: 'retro', label: '회고', gate: { type: 'sections', headings: ['기록한 것과 버린 것', '예상과 어긋난 점', 'guppy-stack 개선 제안'], summary: true } },
 ];
-const FLUSH_REPORT = [{ note: 'candidates', title: 'report 에서 모은 것' }, { note: 'plan', title: '기록 계획' }, { note: 'premise', title: '전제 재검토' }, { changes: 'fix', title: '기록' }, 'verify', 'evidence'];
 
 export const PLAYBOOKS = {
   fix: {
@@ -37,13 +38,12 @@ export const PLAYBOOKS = {
       { key: 'goal', label: '목표 정리', gate: { type: 'brief', scope: true, baseline: 'red' } },
       { key: 'hypotheses', label: '가설 수립', gate: { type: 'hypotheses' } },
       { key: 'investigate', label: '가설 검증', gate: { type: 'judged', need: ['adopted'] } },
-      { key: 'diagnosis', label: '진단 보고', gate: { type: 'rootCause', file: 'diagnosis' } },
-      { key: 'solution', label: '해결 방법 탐색', gate: { type: 'sections', file: 'solution', headings: DECISION } },
-      { key: 'fix', label: '수정', gate: { type: 'changes', note: 'fix' } },
+      { key: 'diagnosis', label: '진단 보고', gate: { type: 'rootCause', headings: ['진단'] } },
+      { key: 'solution', label: '해결 방법 탐색', gate: { type: 'sections', headings: DECISION } },
+      { key: 'fix', label: '수정', gate: { type: 'changes', headings: ['바꾼 것'] } },
       { key: 'verify', label: '재검증', gate: { type: 'verify', retryTo: 'fix', premiseTo: 'hypotheses', evidenceWithoutRepro: true } },
       retro('맞은 가설과 틀린 가설'),
     ],
-    report: ['goal', 'hypotheses', { note: 'premise', title: '전제 재검토' }, { note: 'diagnosis', title: '진단' }, { note: 'solution', title: '해결 방법' }, { changes: 'fix', title: '수정' }, 'verify', 'evidence'],
   },
 
   investigate: {
@@ -56,10 +56,39 @@ export const PLAYBOOKS = {
       { key: 'goal', label: '질문 정리', gate: { type: 'brief', scope: false, baseline: 'optional' } },
       { key: 'hypotheses', label: '가설·질문 수립', gate: { type: 'hypotheses' } },
       { key: 'investigate', label: '조사', gate: { type: 'judged', need: [] } },
-      { key: 'report', label: '결론 보고', gate: { type: 'sections', file: 'diagnosis', headings: ['결론', '근거', '확인하지 못한 것'], noChanges: true } },
+      { key: 'report', label: '결론 보고', gate: { type: 'sections', headings: ['결론', '근거', '확인하지 못한 것'], summary: true, noChanges: true } },
       retro('맞은 가설과 틀린 가설'),
     ],
-    report: ['goal', 'hypotheses', { note: 'diagnosis', title: '결론' }, 'evidence'],
+  },
+
+  verify: {
+    key: 'verify',
+    label: '검증하기',
+    aliases: ['검증', '검증하기', '확인', '확인하기', 'verify', 'check'],
+    when: '이미 있는 것(변경, 기능, 주장, PR)이 정말 되는지 판정한다. 아무것도 고치지 않는다.',
+    owns: '판정. 된다고 믿을 근거가 아니라 안 되는 경우를 찾고, 본 것만으로 판정한다.',
+    stages: [
+      { key: 'goal', label: '대상 정리', gate: { type: 'brief', scope: false, baseline: 'optional' } },
+      { key: 'hypotheses', label: '검증 항목 수립', gate: { type: 'hypotheses' } },
+      { key: 'investigate', label: '검증', gate: { type: 'judged', need: [] } },
+      { key: 'report', label: '판정 보고', gate: { type: 'sections', headings: ['판정', '근거', '확인하지 못한 것'], summary: true, noChanges: true, verdict: true } },
+      retro('맞은 예상과 틀린 예상'),
+    ],
+  },
+
+  improve: {
+    key: 'improve',
+    label: '개선제안',
+    aliases: ['개선제안', '개선', '개선하기', '개선점', 'improve'],
+    when: '위키에 쌓인 회고를 읽고, 대상(프로젝트나 guppy-stack 자체)에 대해 지금도 의미 있는 개선점을 추려 제안한다. 아무것도 고치지 않는다.',
+    owns: '추림. 많이 내는 것이 아니라, 지금도 유효하고 되풀이된 것을 골라 근거와 함께 낸다.',
+    stages: [
+      { key: 'collect', label: '위키 읽기', gate: { type: 'sections', headings: ['읽은 실행', '후보'] } },
+      { key: 'hypotheses', label: '유효성 항목 수립', gate: { type: 'hypotheses' } },
+      { key: 'investigate', label: '유효성 확인', gate: { type: 'judged', need: [] } },
+      { key: 'report', label: '제안 보고', gate: { type: 'sections', headings: ['제안', '버린 후보', '이미 해결된 것'], summary: true, noChanges: true } },
+      retro('맞은 판단과 틀린 판단'),
+    ],
   },
 
   make: {
@@ -70,12 +99,11 @@ export const PLAYBOOKS = {
     owns: '설계. 무엇을 왜 이렇게 만드는지 정하고, 완료 기준으로 확인한다.',
     stages: [
       { key: 'goal', label: '요구 정리', gate: { type: 'brief', scope: true, baseline: 'accept' } },
-      { key: 'design', label: '설계', gate: { type: 'sections', file: 'solution', headings: DECISION } },
-      { key: 'build', label: '구현', gate: { type: 'changes', note: 'fix' } },
+      { key: 'design', label: '설계', gate: { type: 'sections', headings: DECISION } },
+      { key: 'build', label: '구현', gate: { type: 'changes', headings: ['바꾼 것'] } },
       { key: 'verify', label: '확인', gate: { type: 'verify', retryTo: 'build', premiseTo: 'design', evidenceWithoutRepro: true } },
       retro('맞은 판단과 틀린 판단'),
     ],
-    report: ['goal', { note: 'premise', title: '전제 재검토' }, { note: 'solution', title: '설계' }, { changes: 'fix', title: '구현' }, 'verify', 'evidence'],
   },
 
   refactor: {
@@ -86,12 +114,11 @@ export const PLAYBOOKS = {
     owns: '계약. 구조는 바뀌고 동작은 바뀌지 않는다.',
     stages: [
       { key: 'goal', label: '목표 정리와 동작 고정', gate: { type: 'brief', scope: true, baseline: 'green' } },
-      { key: 'design', label: '목표 구조', gate: { type: 'sections', file: 'solution', headings: ['지금 구조의 문제', ...DECISION] } },
-      { key: 'change', label: '구조 변경', gate: { type: 'changes', note: 'fix' } },
+      { key: 'design', label: '목표 구조', gate: { type: 'sections', headings: ['지금 구조의 문제', ...DECISION] } },
+      { key: 'change', label: '구조 변경', gate: { type: 'changes', headings: ['바꾼 것'] } },
       { key: 'verify', label: '동작 불변 확인', gate: { type: 'verify', retryTo: 'change', premiseTo: 'design', evidenceWithoutRepro: false } },
       retro('맞은 판단과 틀린 판단'),
     ],
-    report: ['goal', { note: 'premise', title: '전제 재검토' }, { note: 'solution', title: '목표 구조' }, { changes: 'fix', title: '구조 변경' }, 'verify', 'evidence'],
   },
 
   flush: {
@@ -104,7 +131,6 @@ export const PLAYBOOKS = {
     defaultScope: ['**'],
     allowCommit: true,
     stages: FLUSH_STAGES,
-    report: FLUSH_REPORT,
   },
 
   session: {
@@ -117,11 +143,10 @@ export const PLAYBOOKS = {
     defaultScope: ['**'],
     allowCommit: true,
     stages: [
-      { key: 'review', label: '세션 훑기', gate: { type: 'sections', file: 'collect', headings: ['한 일', '사용자가 바로잡은 것', '막히거나 되돌아간 곳'] } },
-      { key: 'session-report', label: '세션 report', gate: { type: 'sections', file: 'session-report', headings: ['guppy-stack 개선 제안', 'BrainClone 에 넣을 것'] } },
+      { key: 'review', label: '세션 훑기', gate: { type: 'sections', headings: ['한 일', '사용자가 바로잡은 것', '막히거나 되돌아간 곳'] } },
+      { key: 'session-report', label: '세션 report', gate: { type: 'sections', headings: ['세션이 남긴 guppy-stack 개선 제안', 'BrainClone 에 넣을 것'] } },
       ...FLUSH_STAGES,
     ],
-    report: [{ note: 'collect', title: '세션 훑기' }, { note: 'session-report', title: '세션 report' }, ...FLUSH_REPORT],
   },
 };
 
@@ -137,9 +162,10 @@ export function findPlaybook(name) {
 /** Runs started before playbooks existed are bug-fix runs. */
 export const playbookOf = (state) => PLAYBOOKS[state.playbook] ?? PLAYBOOKS[DEFAULT_PLAYBOOK];
 
-export const stageSpec = (state, key) => playbookOf(state).stages.find((stage) => stage.key === key) ?? null;
+/** Every `##` heading of a run's document, top to bottom: the summary, then what each stage has to fill in. */
+export const headingsOf = (playbook) => [SUMMARY, ...playbook.stages.flatMap((stage) => stage.gate.headings ?? [])];
 
-export const NOTE_NAMES = ['diagnosis', 'solution', 'fix', 'verify', 'retro', 'premise', 'candidates', 'plan', 'collect', 'session-report'];
+export const stageSpec = (state, key) => playbookOf(state).stages.find((stage) => stage.key === key) ?? null;
 
 export const stageKeys = (state) => playbookOf(state).stages.map((stage) => stage.key);
 export const stageLabel = (state, key) => stageSpec(state, key)?.label ?? key;

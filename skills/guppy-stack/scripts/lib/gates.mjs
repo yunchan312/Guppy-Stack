@@ -1,3 +1,6 @@
+import crypto from 'node:crypto';
+import { splitSections } from './md.mjs';
+import { SUMMARY } from './playbooks.mjs';
 import { outOfScope } from './scope.mjs';
 
 /**
@@ -6,19 +9,46 @@ import { outOfScope } from './scope.mjs';
  */
 
 const filled = (value) => typeof value === 'string' && value.trim().length > 0;
-const hasSection = (text, heading) => {
-  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = text.match(new RegExp(`^##\\s*${escaped}\\s*\\n([\\s\\S]*?)(?=^##\\s|(?![\\s\\S]))`, 'm'));
-  return Boolean(match && match[1].trim());
-};
+/** The text under a `## heading`, up to the next `##` or the end. Empty when the section is missing or blank. */
+export const sectionBody = (text, heading) => splitSections(text).sections.find((section) => section.heading === heading)?.body ?? '';
+const hasSection = (text, heading) => sectionBody(text, heading).length > 0;
 
 export const ROOT_CAUSE_RE = /^Root cause:\s*\S.*\sbecause\s+\S.*/im;
 export const VERDICT_RE = /^VERDICT:\s*(PASS|FAIL)\b/m;
 
-/** A note must exist and have every listed `##` section filled in. */
-export function gateSections(text, file, headings) {
-  if (!filled(text)) return [`${file}.md 가 없습니다.`];
-  return headings.filter((heading) => !hasSection(text, heading)).map((heading) => `${file}.md 에 \`## ${heading}\` 내용이 없습니다.`);
+const SUMMARY_MAX_LINES = 5;
+const SUMMARY_MAX_CHARS = 140;
+const PREMISE = '전제 재검토';
+const blank = (heading) => `run.md 의 \`## ${heading}\` 절이 비어 있습니다.`;
+
+/** Every listed `##` section of run.md is filled in. */
+export function gateSections(doc, headings) {
+  if (!filled(doc)) return ['run.md 가 없습니다. run.md 가 생기기 전에 시작한 실행이면 `halt` 하고 새로 시작하세요.'];
+  return headings.filter((heading) => !hasSection(doc, heading)).map(blank);
+}
+
+/** People read the summary first, so its length is the one the script enforces. */
+export function gateSummary(doc) {
+  const lines = sectionBody(doc, SUMMARY).split('\n').filter((line) => line.trim());
+  if (lines.length === 0) return [blank(SUMMARY)];
+  const problems = [];
+  if (lines.length > SUMMARY_MAX_LINES) problems.push(`\`## ${SUMMARY}\` 이 ${lines.length}줄입니다. ${SUMMARY_MAX_LINES}줄 이하로 줄이세요.`);
+  const long = lines.filter((line) => [...line].length > SUMMARY_MAX_CHARS).length;
+  if (long > 0) problems.push(`\`## ${SUMMARY}\` 에 ${SUMMARY_MAX_CHARS}자를 넘는 줄이 ${long}개 있습니다. 나머지는 다른 절로 옮기세요.`);
+  return problems;
+}
+
+/** A verdict section says PASS or FAIL in one line a script can read. */
+export const gateVerdict = (doc) => (VERDICT_RE.test(sectionBody(doc, '판정')) ? [] : ['run.md 의 `## 판정` 절에 `VERDICT: PASS` 또는 `VERDICT: FAIL` 줄이 없습니다.']);
+
+/** What the premise section says now, so a later look can tell whether it was rewritten. */
+export const premiseHash = (doc) => crypto.createHash('sha1').update(sectionBody(doc, PREMISE)).digest('hex');
+
+/** After failures in a row the premise section has to be written, or rewritten, since the moment it was asked for. */
+export function gatePremise(state, doc) {
+  if (!(state.premiseRequiredSinceMs > 0)) return [];
+  if (hasSection(doc, PREMISE) && premiseHash(doc) !== state.premiseHash) return [];
+  return [`연달아 실패했습니다. 두 시도가 함께 기대던 전제와 그것을 직접 검증한 결과를 run.md 의 \`## ${PREMISE}\` 절에 새로 쓰세요 (없으면 절을 추가합니다).`];
 }
 
 /**
@@ -79,7 +109,7 @@ export function gateGoal(state, { redResults, evidenceCount, skipRed }) {
   return problems;
 }
 
-export function gateHypotheses(state, { premiseMs }) {
+export function gateHypotheses(state, doc) {
   const problems = [];
   const complete = state.hypotheses.filter((h) => filled(h.claim) && filled(h.predict) && filled(h.check));
   if (complete.length === 0) problems.push('가설이 없습니다. 주장, 맞다면 보일 것, 확인 방법을 모두 채운 가설이 하나 이상 필요합니다 (`hyp add`).');
@@ -87,9 +117,7 @@ export function gateHypotheses(state, { premiseMs }) {
   if (incomplete.length > 0) problems.push(`예측이나 확인 방법이 빈 가설이 있습니다: ${incomplete.map((h) => h.id).join(', ')}.`);
 
   if (state.premiseRequiredSinceMs > 0) {
-    if (premiseMs <= state.premiseRequiredSinceMs) {
-      problems.push('같은 전제의 수정이 연달아 실패했습니다. 전제를 적고 직접 검증한 결과를 premise.md 에 쓰세요.');
-    }
+    problems.push(...gatePremise(state, doc));
     const fresh = state.hypotheses.filter((h) => h.createdMs > state.premiseRequiredSinceMs && h.status === 'open');
     if (fresh.length === 0) problems.push('전제를 다시 본 뒤의 새 가설이 없습니다 (`hyp add`).');
   }
@@ -109,10 +137,10 @@ export function gateJudged(state, need = ['adopted']) {
   return problems;
 }
 
-export function gateDiagnosis(_state, { diagnosis }) {
-  if (!filled(diagnosis)) return ['diagnosis.md 가 없습니다.'];
-  if (!ROOT_CAUSE_RE.test(diagnosis)) return ['diagnosis.md 에 `Root cause: <X> because <Y>` 한 줄이 없습니다. Y는 증거로 본 원리여야 합니다.'];
-  return [];
+export function gateDiagnosis(doc, heading) {
+  const missing = gateSections(doc, [heading]);
+  if (missing.length > 0) return missing;
+  return ROOT_CAUSE_RE.test(sectionBody(doc, heading)) ? [] : [`run.md 의 \`## ${heading}\` 절에 \`Root cause: <X> because <Y>\` 한 줄이 없습니다. Y는 증거로 본 원리여야 합니다.`];
 }
 
 /** What the run changed: the working tree, plus its own commits in playbooks that are allowed to commit. */
@@ -127,9 +155,9 @@ function gitProblems(state, git, allowCommit = false) {
   return problems;
 }
 
-export function gateChanges(state, { note, noteName = 'fix', git, allowCommit = false }) {
+export function gateChanges(state, { doc, heading, git, allowCommit = false }) {
   const problems = gitProblems(state, git, allowCommit);
-  if (!filled(note)) problems.push(`${noteName}.md 가 없습니다. 무엇을 왜 바꿨는지 적으세요.`);
+  problems.push(...gateSections(doc, [heading]));
   if (git.git && changedFiles(git, allowCommit).length === 0) problems.push('바뀐 파일이 없습니다.');
   return problems;
 }

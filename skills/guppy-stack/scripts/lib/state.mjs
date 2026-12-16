@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { now, readJSON, writeJSON, slugify } from './util.mjs';
+import { now, readJSON, writeFileAtomic, writeJSON, slugify } from './util.mjs';
+import { runDocPath, skeleton } from './rundoc.mjs';
 import { DEFAULT_PLAYBOOK, PLAYBOOKS, stageKeys, stageLabel } from './playbooks.mjs';
 
 export { stageKeys, stageLabel };
@@ -22,21 +23,30 @@ function runId(goal, ms) {
   return `${stamp}-${slugify(goal, 24)}`;
 }
 
+/** Two runs started in the same second with the same goal must not share a folder. */
+function freeRunId(base) {
+  let id = base;
+  for (let n = 2; fs.existsSync(path.join(runsDir(), id)); n += 1) id = `${base}-${n}`;
+  return id;
+}
+
 /** Every stage pending except the first, which is active. */
 export function freshStages(playbookKey, ms) {
   const keys = PLAYBOOKS[playbookKey].stages.map((stage) => stage.key);
   return Object.fromEntries(keys.map((key, index) => [key, index === 0 ? { status: 'active', startedMs: ms } : { status: 'pending' }]));
 }
 
-export function createRun({ goal, cwd, playbook = DEFAULT_PLAYBOOK, sessionId, terminalId, baseline }) {
+export function createRun({ goal, cwd, playbook = DEFAULT_PLAYBOOK, target = 'project', sessionId, terminalId, baseline }) {
   const ms = now();
-  const id = runId(goal, ms);
+  const id = freeRunId(runId(goal, ms));
   const dir = path.join(runsDir(), id);
   for (const sub of ['', 'evidence', 'reports']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
   const state = {
     id,
     goal,
     playbook,
+    // What an improvement run looks at: the project in `cwd`, or guppy-stack itself.
+    target,
     cwd,
     sessionId: sessionId ?? null,
     terminalId: terminalId ?? null,
@@ -52,6 +62,7 @@ export function createRun({ goal, cwd, playbook = DEFAULT_PLAYBOOK, sessionId, t
     hypotheses: [],
     attempts: [],
     premiseRequiredSinceMs: 0,
+    premiseHash: '',
     lastPremiseMs: 0,
     baseline,
     children: [],
@@ -59,6 +70,7 @@ export function createRun({ goal, cwd, playbook = DEFAULT_PLAYBOOK, sessionId, t
     log: [{ ms, text: `실행 시작 — ${PLAYBOOKS[playbook].label}` }],
   };
   writeJSON(stateFile(dir), state);
+  writeFileAtomic(runDocPath(dir), skeleton(playbook));
   if (sessionId) writeJSON(activeFile(sessionId), { dir });
   return { dir, state };
 }

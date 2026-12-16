@@ -13,7 +13,7 @@
 
 **읽지 않는 것**
 
-- 실행 폴더의 `diagnosis.md`, `solution.md`, `fix.md`, `reports/`. 고친 쪽의 설명을 먼저 읽으면 그 설명이 맞는지 확인하는 대신 따라가게 된다.
+- 실행 폴더의 `run.md`, `report.html`, `reports/`. 완료 기준은 `state.json` 의 `brief` 에서 읽는다. 고친 쪽의 설명을 먼저 읽으면 그 설명이 맞는지 확인하는 대신 따라가게 된다.
 
 **하는 일**
 
