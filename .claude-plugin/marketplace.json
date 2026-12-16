@@ -1,0 +1,14 @@
+{
+  "name": "guppy-stack",
+  "description": "guppy-stack 플러그인",
+  "owner": {
+    "name": "guppy"
+  },
+  "plugins": [
+    {
+      "name": "guppy-stack",
+      "description": "guppy의 개인 하네스: 가설, 검증, 수정, 재검증, 회고.",
+      "source": "./"
+    }
+  ]
+}

@@ -17,6 +17,7 @@ const dateTime = (ms) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock(ms)}`;
 };
 export function duration(ms) {
+  if (ms > 0 && ms < 1000) return '1초 미만';
   const total = Math.max(0, Math.round(ms / 1000));
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
@@ -114,13 +115,17 @@ function attemptBlock(attempt) {
   const rows = attempt.checks
     .map((check) => {
       const ok = check.code === 0;
-      const output = check.tail ? `<details${ok ? '' : ' open'}><summary>출력</summary><pre><code>${e(check.tail)}</code></pre></details>` : '';
-      return `<tr><td>${e(check.name)}</td><td>${badge(ok ? 'ok' : 'bad', ok ? '통과' : `실패 (exit ${check.code})`)}</td><td>${e(duration(check.ms))}</td><td>${output}</td></tr>`;
+      return `<tr><td>${e(check.name)}</td><td>${badge(ok ? 'ok' : 'bad', ok ? '통과' : `실패 (exit ${check.code})`)}</td><td>${e(duration(check.ms))}</td></tr>`;
     })
     .join('');
-  const table = attempt.checks.length ? `<table><thead><tr><th>검사</th><th>결과</th><th>걸린 시간</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '';
+  // Output sits below the table: a wide <pre> inside a cell would stretch the table past the card.
+  const outputs = attempt.checks
+    .filter((check) => check.tail)
+    .map((check) => `<details${check.code === 0 ? '' : ' open'}><summary>${e(check.name)} 출력</summary><pre><code>${e(check.tail)}</code></pre></details>`)
+    .join('');
+  const table = attempt.checks.length ? `<table class="narrow"><thead><tr><th>검사</th><th>결과</th><th>걸린 시간</th></tr></thead><tbody>${rows}</tbody></table>` : '';
   const failures = attempt.failures?.length ? list(attempt.failures) : '';
-  return `<div class="attempt"><h3>${attempt.n}차 시도 ${badge(attempt.result === 'pass' ? 'ok' : 'bad', attempt.result === 'pass' ? '통과' : '실패')} <span class="note">${e(clock(attempt.ms))}</span></h3>${failures}${table}</div>`;
+  return `<div class="attempt"><h3>${attempt.n}차 시도 ${badge(attempt.result === 'pass' ? 'ok' : 'bad', attempt.result === 'pass' ? '통과' : '실패')} <span class="note">${e(clock(attempt.ms))}</span></h3>${failures}${table}${outputs}</div>`;
 }
 
 function verifySection(state, files) {
@@ -197,9 +202,9 @@ pre{background:var(--soft);padding:12px 14px;border-radius:8px;overflow-x:auto;m
 .stepper li.active{color:var(--ink);border-color:var(--accent)}.stepper li.active .dot{background:var(--accent);color:#fff}
 table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
 th{font-size:12px;color:var(--mute);font-weight:600;white-space:nowrap}td.id{font-weight:600;white-space:nowrap}
-tr.h-rejected td{color:var(--mute)}.scroll{overflow-x:auto}.hyp{min-width:760px}
+tr.h-rejected td{color:var(--mute)}.scroll{overflow-x:auto}.hyp{min-width:760px}table.narrow{width:auto;min-width:320px}
 .attempt{border-top:1px solid var(--line);padding-top:4px;margin-top:10px}.attempt:first-child{border-top:0;margin-top:0}
-details summary{cursor:pointer;color:var(--mute);font-size:13px}
+details{margin-top:8px}details summary{cursor:pointer;color:var(--mute);font-size:13px}
 .evidence{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
 figure{margin:0}figure img{width:100%;border:1px solid var(--line);border-radius:8px}figcaption{font-size:12px;color:var(--mute);overflow-wrap:anywhere}
 .log{list-style:none;padding:0;font-size:14px}.log time{color:var(--mute);font-variant-numeric:tabular-nums;margin-right:8px}

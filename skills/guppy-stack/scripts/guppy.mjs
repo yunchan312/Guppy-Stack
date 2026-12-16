@@ -163,12 +163,14 @@ const commands = {
       }
       const count = current.children.filter((child) => child.role === role).length + 1;
       const name = `gs-${current.id.slice(9, 15)}-${role.slice(0, 3)}${count}`;
-      const report = `${name}.md`;
+      // The verifier's report is the verdict file the verify gate reads.
+      const report = role === 'verifier' ? '' : `${name}.md`;
+      const reportFile = role === 'verifier' ? path.join(dir, 'verify.md') : path.join(dir, 'reports', report);
       const firstMessage = [
         `${path.join(SKILL_DIR, 'roles', `${role}.md`)} 를 먼저 끝까지 읽어라. 그 다음 아래 과제를 한다.`,
         `실행 폴더: ${dir}`,
         `작업 폴더: ${current.cwd}`,
-        `보고 파일: ${path.join(dir, 'reports', report)}`,
+        `보고 파일: ${reportFile}`,
         `부모 터미널: ${process.env.HC_TERMINAL_ID}`,
         `건드려도 되는 범위: ${current.brief.scope.join(', ') || '(없음)'}`,
         `과제: ${task}`,
@@ -178,7 +180,7 @@ const commands = {
       const sent = info.first_message?.sent !== false;
       return {
         state: withLog({ ...current, children: [...current.children, child] }, `${role} 시작: ${name} (${info.address})`),
-        extra: { ...child, reportFile: path.join(dir, 'reports', report), firstMessageSent: sent },
+        extra: { ...child, reportFile, firstMessageSent: sent },
       };
     });
     return extra.firstMessageSent ? extra : { ...extra, warning: `첫 과제가 전달되지 않았습니다. \`hc read ${extra.name}\` 으로 화면을 보고(신뢰 확인 창일 수 있음) 준비되면 과제를 다시 보내세요.` };
