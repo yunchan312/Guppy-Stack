@@ -1,0 +1,8 @@
+{
+  "roles": {
+    "investigator": { "argv": ["claude", "--permission-mode", "auto", "--model", "sonnet"] },
+    "fixer": { "argv": ["claude", "--permission-mode", "auto", "--model", "opus"] },
+    "verifier": { "argv": ["claude", "--permission-mode", "auto", "--model", "sonnet"] }
+  },
+  "checkTimeoutSeconds": 600
+}

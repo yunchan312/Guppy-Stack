@@ -1,0 +1,243 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { asList, now, parseArgs, readJSON } from './lib/util.mjs';
+import { STAGE_KEYS, createRun, guppyHome, loadRun, resolveRunDir, rewindTo, saveRun, stageLabel, withLog } from './lib/state.mjs';
+import { headSha, takeBaseline } from './lib/scope.mjs';
+import { advance, runChecks } from './lib/advance.mjs';
+import { reportPath, writeReport } from './lib/report.mjs';
+import { hcAvailable, isLive, killTerminal, listTerminals, spawnTerminal } from './lib/hc.mjs';
+import { stopHook } from './lib/stop-hook.mjs';
+
+const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROLES = ['investigator', 'fixer', 'verifier'];
+const HYPOTHESIS_STATUSES = ['open', 'adopted', 'rejected', 'inconclusive'];
+
+const fail = (message) => {
+  throw new Error(message);
+};
+const need = (flags, key) => (typeof flags[key] === 'string' && flags[key].trim() ? flags[key].trim() : fail(`--${key} 가 필요합니다.`));
+const splitList = (value) => asList(value).flatMap((item) => String(item).split(',')).map((item) => item.trim()).filter(Boolean);
+
+function loadConfig() {
+  const base = readJSON(path.join(SKILL_DIR, 'config.json'), { roles: {} });
+  const user = readJSON(path.join(guppyHome(), 'config.json'), {});
+  return { ...base, ...user, roles: { ...base.roles, ...(user.roles ?? {}) } };
+}
+
+/** Load the run, apply one change, save, and rebuild the report. */
+function mutate(flags, change) {
+  const dir = resolveRunDir(flags.run);
+  const result = change(loadRun(dir), dir);
+  const state = saveRun(dir, result.state ?? result);
+  writeReport(dir, state);
+  return { dir, state, extra: result.extra };
+}
+
+function openInBrowser(file) {
+  const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  spawn(opener, [file], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+}
+
+const commands = {
+  init({ flags }) {
+    const goal = need(flags, 'goal');
+    const cwd = path.resolve(typeof flags.cwd === 'string' ? flags.cwd : process.cwd());
+    if (!fs.existsSync(cwd)) fail(`작업 폴더가 없습니다: ${cwd}`);
+    const { dir, state } = createRun({
+      goal,
+      cwd,
+      sessionId: process.env.CLAUDE_CODE_SESSION_ID,
+      terminalId: process.env.HC_TERMINAL_ID,
+      baseline: takeBaseline(cwd),
+    });
+    const report = writeReport(dir, state);
+    if (!flags['no-open'] && !process.env.GUPPY_NO_OPEN) openInBrowser(report);
+    return { run: state.id, dir, report, herdr: hcAvailable(), git: state.baseline.git };
+  },
+
+  brief({ flags }) {
+    const { state } = mutate(flags, (current) => {
+      const brief = {
+        ...current.brief,
+        ...(typeof flags.symptom === 'string' ? { symptom: flags.symptom } : {}),
+        ...(typeof flags.repro === 'string' ? { repro: flags.repro } : {}),
+        ...(flags['manual-repro'] ? { manualRepro: true } : {}),
+        scope: [...new Set([...(flags.replace ? [] : current.brief.scope), ...splitList(flags.scope)])],
+        done: [...(flags.replace ? [] : current.brief.done), ...asList(flags.done)],
+      };
+      return { ...current, brief };
+    });
+    return state.brief;
+  },
+
+  check({ flags, positional }) {
+    const action = positional[0];
+    if (action === 'run') {
+      const dir = resolveRunDir(flags.run);
+      return runChecks(loadRun(dir), loadConfig().checkTimeoutSeconds ?? 600);
+    }
+    const name = need(flags, 'name');
+    const { state } = mutate(flags, (current) => {
+      const others = current.checks.filter((check) => check.name !== name);
+      if (action === 'rm') return { ...current, checks: others };
+      if (action !== 'add') fail('check add | rm | run 중 하나를 쓰세요.');
+      const kind = flags.kind === 'static' ? 'static' : flags.kind === 'repro' ? 'repro' : fail('--kind 는 repro 또는 static 입니다.');
+      return { ...current, checks: [...others, { name, kind, cmd: need(flags, 'cmd') }] };
+    });
+    return state.checks;
+  },
+
+  hyp({ flags, positional }) {
+    const action = positional[0];
+    const { state } = mutate(flags, (current) => {
+      if (action === 'add') {
+        const hypothesis = {
+          id: `H${current.hypotheses.length + 1}`,
+          claim: need(flags, 'claim'),
+          predict: need(flags, 'predict'),
+          check: need(flags, 'check'),
+          status: 'open',
+          evidence: '',
+          createdMs: now(),
+        };
+        return { ...current, hypotheses: [...current.hypotheses, hypothesis] };
+      }
+      if (action !== 'set') fail('hyp add | set <id> 중 하나를 쓰세요.');
+      const id = positional[1] ?? fail('가설 id 가 필요합니다 (예: H1).');
+      if (!current.hypotheses.some((h) => h.id === id)) fail(`가설 ${id} 가 없습니다.`);
+      const status = HYPOTHESIS_STATUSES.includes(flags.status) ? flags.status : fail(`--status 는 ${HYPOTHESIS_STATUSES.join(' | ')} 입니다.`);
+      const evidence = need(flags, 'evidence');
+      return { ...current, hypotheses: current.hypotheses.map((h) => (h.id === id ? { ...h, status, evidence } : h)) };
+    });
+    return state.hypotheses.map(({ id, claim, status }) => ({ id, claim, status }));
+  },
+
+  next({ flags }) {
+    const options = { skipRed: typeof flags['skip-red'] === 'string' ? flags['skip-red'] : '', timeoutSeconds: loadConfig().checkTimeoutSeconds ?? 600 };
+    const { state, extra } = mutate(flags, (current, dir) => {
+      const result = advance(dir, current, options);
+      return { state: result.state, extra: result };
+    });
+    if (!extra.ok) process.exitCode = 1;
+    return { ok: extra.ok, status: state.status, stage: state.stage, stageLabel: stageLabel(state.stage), problems: extra.problems, next: extra.hint };
+  },
+
+  back({ flags }) {
+    const to = STAGE_KEYS.includes(flags.to) ? flags.to : fail(`--to 는 ${STAGE_KEYS.join(' | ')} 입니다.`);
+    const reason = need(flags, 'reason');
+    const { state } = mutate(flags, (current) => {
+      if (STAGE_KEYS.indexOf(to) >= STAGE_KEYS.indexOf(current.stage)) fail('앞 단계로만 되돌아갈 수 있습니다.');
+      return rewindTo(current, to, reason);
+    });
+    return { stage: state.stage };
+  },
+
+  pause: ({ flags }) => setStatus(flags, 'paused', `사람 대기 — ${need(flags, 'reason')}`, true),
+  resume: ({ flags }) => setStatus(flags, 'running', '', false),
+  halt: ({ flags }) => setStatus(flags, 'halted', need(flags, 'reason'), false),
+
+  note({ flags, positional }) {
+    const text = positional.join(' ').trim() || fail('기록할 내용을 주세요.');
+    mutate(flags, (current) => withLog({ ...current, humanInterventions: current.humanInterventions + (flags.human ? 1 : 0) }, flags.human ? `사람 개입: ${text}` : text));
+    return { logged: text };
+  },
+
+  'accept-head'({ flags }) {
+    const { state } = mutate(flags, (current) => withLog({ ...current, baseline: { ...current.baseline, head: headSha(current.cwd) } }, '사람이 한 커밋을 기준으로 받아들임'));
+    return { head: state.baseline.head };
+  },
+
+  spawn({ flags, positional }) {
+    const role = ROLES.includes(positional[0]) ? positional[0] : fail(`역할은 ${ROLES.join(' | ')} 입니다.`);
+    const task = need(flags, 'task');
+    if (!hcAvailable()) fail('Herdr 터미널 안이 아니거나 hc 를 쓸 수 없습니다. 이 실행에서는 내장 subagent 로 같은 역할 문서를 읽혀 진행하세요.');
+    const roleConfig = loadConfig().roles[role] ?? fail(`config.json 에 ${role} 역할이 없습니다.`);
+    const { extra } = mutate(flags, (current, dir) => {
+      const terminals = new Map(listTerminals().map((terminal) => [terminal.address, terminal]));
+      const liveFixers = current.children.filter((child) => child.role === 'fixer' && isLive(terminals.get(child.address)));
+      if (liveFixers.length > 0 && role !== 'investigator') {
+        fail(`fixer 가 아직 살아 있습니다(${liveFixers.map((c) => c.name).join(', ')}). 보고를 읽은 뒤 \`hc kill <이름>\` 으로 끝내고 다시 띄우세요. 쓰는 에이전트는 한 번에 하나입니다.`);
+      }
+      const count = current.children.filter((child) => child.role === role).length + 1;
+      const name = `gs-${current.id.slice(9, 15)}-${role.slice(0, 3)}${count}`;
+      const report = `${name}.md`;
+      const firstMessage = [
+        `${path.join(SKILL_DIR, 'roles', `${role}.md`)} 를 먼저 끝까지 읽어라. 그 다음 아래 과제를 한다.`,
+        `실행 폴더: ${dir}`,
+        `작업 폴더: ${current.cwd}`,
+        `보고 파일: ${path.join(dir, 'reports', report)}`,
+        `부모 터미널: ${process.env.HC_TERMINAL_ID}`,
+        `건드려도 되는 범위: ${current.brief.scope.join(', ') || '(없음)'}`,
+        `과제: ${task}`,
+      ].join('\n');
+      const info = spawnTerminal({ name, cwd: current.cwd, labels: { run: current.id, role }, argv: roleConfig.argv, firstMessage });
+      const child = { name, role, address: info.address, task, report, startedMs: now() };
+      const sent = info.first_message?.sent !== false;
+      return {
+        state: withLog({ ...current, children: [...current.children, child] }, `${role} 시작: ${name} (${info.address})`),
+        extra: { ...child, reportFile: path.join(dir, 'reports', report), firstMessageSent: sent },
+      };
+    });
+    return extra.firstMessageSent ? extra : { ...extra, warning: `첫 과제가 전달되지 않았습니다. \`hc read ${extra.name}\` 으로 화면을 보고(신뢰 확인 창일 수 있음) 준비되면 과제를 다시 보내세요.` };
+  },
+
+  reap({ flags }) {
+    const { extra } = mutate(flags, (current) => {
+      const terminals = new Map(listTerminals().map((terminal) => [terminal.address, terminal]));
+      const killed = current.children.filter((child) => isLive(terminals.get(child.address)) && killTerminal(child.address)).map((child) => child.name);
+      return { state: killed.length ? withLog(current, `자식 정리: ${killed.join(', ')}`) : current, extra: killed };
+    });
+    return { killed: extra };
+  },
+
+  status({ flags }) {
+    const dir = resolveRunDir(flags.run);
+    const state = loadRun(dir);
+    return {
+      run: state.id,
+      dir,
+      report: reportPath(dir),
+      status: state.status,
+      stage: state.stage,
+      stageLabel: stageLabel(state.stage),
+      hypotheses: state.hypotheses.map(({ id, status }) => `${id}:${status}`),
+      attempts: state.attempts.map(({ n, result }) => `${n}:${result}`),
+      children: state.children.map(({ name, role }) => `${name}(${role})`),
+    };
+  },
+
+  render({ flags }) {
+    const dir = resolveRunDir(flags.run);
+    return { report: writeReport(dir, loadRun(dir)) };
+  },
+
+  'stop-hook': () => stopHook(),
+};
+
+function setStatus(flags, status, reason, human) {
+  const { state } = mutate(flags, (current) =>
+    withLog({ ...current, status, statusReason: reason, humanInterventions: current.humanInterventions + (human ? 1 : 0) }, status === 'running' ? '다시 진행' : `${status === 'paused' ? '일시 정지' : '중단'} — ${reason}`),
+  );
+  return { status: state.status, reason: state.statusReason };
+}
+
+function main() {
+  const [name, ...rest] = process.argv.slice(2);
+  const command = commands[name];
+  if (!command) {
+    console.error(`사용법: guppy <${Object.keys(commands).join(' | ')}> [옵션]`);
+    process.exit(2);
+  }
+  try {
+    const output = command(parseArgs(rest));
+    if (output !== undefined) console.log(JSON.stringify(output, null, 2));
+  } catch (error) {
+    console.error(`guppy ${name}: ${error.message}`);
+    process.exit(1);
+  }
+}
+
+main();

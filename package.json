@@ -1,0 +1,13 @@
+{
+  "name": "guppy-stack",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A personal agent harness on Herdr: hypothesis, verification, fix, re-verification, retrospective.",
+  "scripts": {
+    "test": "node --test tests/"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

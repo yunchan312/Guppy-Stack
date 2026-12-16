@@ -1,0 +1,9 @@
+{
+  "name": "toy-cart",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/",
+    "lint": "node --check src/cart.mjs && node --check src/discount.mjs"
+  }
+}
