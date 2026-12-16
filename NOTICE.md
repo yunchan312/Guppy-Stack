@@ -9,3 +9,12 @@
 
 The first commit of this repository is the unmodified copy. Later commits change the files.
 `git diff <first-commit> -- principles/` shows every change made here.
+
+## Changes made here
+
+- `never-block-on-the-human` was renamed to `stay-unblocked-inside-the-scope` and rewritten.
+- The `Root cause: <X> because <Y>` line in `fix-root-causes` is adapted from Dylan Gattey's dyl-stack
+  (https://github.com/cursor/plugins/tree/main/dyl-stack, MIT).
+- `explain-the-number` no longer links to pstack's `benchmark-checklist` skill, which is not shipped here.
+- Four files are not from pstack: `tests-first-on-the-server-eyes-on-the-screen`,
+  `fit-the-work-to-the-agreement`, `record-what-would-reverse-it`, `one-writer-per-folder`.

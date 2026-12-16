@@ -9,3 +9,5 @@ disable-model-invocation: true
 If the lesson needs judgment and cannot be encoded, make the instruction more prominent and add an example of the failure mode.
 
 **Corollary:** If the fix is structural, only use the structural fix. The instruction is the symptom.
+
+The structure must travel. A check that lives on one machine is not a rule. Put it in a file that syncs (the repo, the plugin), not in a locally installed script.

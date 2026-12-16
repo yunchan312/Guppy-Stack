@@ -12,3 +12,4 @@ disable-model-invocation: true
 - No external users depend on backward compatibility
 - The project can absorb coordinated breaking changes
 - The new API is part of a simplification or refactor initiative
+- The migration fits inside the current ticket. If it does not, finish the ticket and propose a follow-up ticket for the rest
