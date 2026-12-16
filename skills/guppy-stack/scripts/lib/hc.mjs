@@ -36,3 +36,14 @@ export function spawnTerminal({ name, cwd, labels, argv, firstMessage }) {
 export const killTerminal = (address) => run(['kill', address], 15_000).status === 0;
 
 export const isLive = (terminal) => Boolean(terminal) && terminal.state !== 'finished';
+
+/**
+ * Give a fresh agent a moment, then say whether it is stuck on a prompt
+ * (a folder trust question, a permission request). Returns null when it is working.
+ */
+export function blockedReason(address, settleSeconds = 8) {
+  const waited = parse(run(['wait', address, '--timeout', String(settleSeconds), '--json'], (settleSeconds + 10) * 1000));
+  if (waited?.status !== 'blocked') return null;
+  const status = parse(run(['get', address, '--json'], 15_000))?.status;
+  return status?.msg || status?.kind || 'blocked';
+}

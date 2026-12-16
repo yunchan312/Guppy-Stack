@@ -8,7 +8,7 @@ import { STAGE_KEYS, createRun, guppyHome, loadRun, resolveRunDir, rewindTo, sav
 import { headSha, takeBaseline } from './lib/scope.mjs';
 import { advance, runChecks } from './lib/advance.mjs';
 import { reportPath, writeReport } from './lib/report.mjs';
-import { hcAvailable, isLive, killTerminal, listTerminals, spawnTerminal } from './lib/hc.mjs';
+import { blockedReason, hcAvailable, isLive, killTerminal, listTerminals, spawnTerminal } from './lib/hc.mjs';
 import { stopHook } from './lib/stop-hook.mjs';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -177,13 +177,14 @@ const commands = {
       ].join('\n');
       const info = spawnTerminal({ name, cwd: current.cwd, labels: { run: current.id, role }, argv: roleConfig.argv, firstMessage });
       const child = { name, role, address: info.address, task, report, startedMs: now() };
-      const sent = info.first_message?.sent !== false;
       return {
         state: withLog({ ...current, children: [...current.children, child] }, `${role} 시작: ${name} (${info.address})`),
-        extra: { ...child, reportFile, firstMessageSent: sent },
+        extra: { ...child, reportFile },
       };
     });
-    return extra.firstMessageSent ? extra : { ...extra, warning: `첫 과제가 전달되지 않았습니다. \`hc read ${extra.name}\` 으로 화면을 보고(신뢰 확인 창일 수 있음) 준비되면 과제를 다시 보내세요.` };
+    const blocked = blockedReason(extra.address);
+    if (!blocked) return extra;
+    return { ...extra, warning: `시작하자마자 멈췄습니다: ${blocked}. \`hc read ${extra.name}\` 으로 화면을 보세요. 폴더 신뢰나 권한을 묻는 창이면 대신 답하지 말고 사용자에게 알리세요.` };
   },
 
   reap({ flags }) {

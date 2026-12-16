@@ -156,7 +156,7 @@ function childrenSection(state, terminals) {
   const rows = state.children
     .map((child) => {
       const live = byAddress.get(child.address);
-      const status = live ? (live.state === 'finished' ? `끝 (exit ${live.exit_code ?? '?'})` : (live.status ?? live.state ?? '?')) : '목록에 없음';
+      const status = live ? (live.state === 'finished' ? '끝' : (live.status ?? live.state ?? '?')) : '끝 (목록에서 지워짐)';
       const report = child.report ? `<a href="reports/${encodeURIComponent(child.report)}">${e(child.report)}</a>` : '';
       return `<tr><td>${e(child.name)}</td><td>${e(ROLE_TEXT[child.role] ?? child.role)}</td><td>${e(child.address ?? '')}</td><td>${e(status)}</td><td>${e(child.task)}</td><td>${report}</td></tr>`;
     })
