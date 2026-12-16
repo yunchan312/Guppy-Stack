@@ -43,7 +43,7 @@ claude plugin marketplace add /Users/goorm/Private/herdr-playground/guppy-stack
 claude plugin install guppy-stack@guppy-stack
 ```
 
-설치하면 플러그인 사본이 `~/.claude/plugins/cache/`에 생긴다. 이 저장소를 고친 뒤에는 `claude plugin marketplace update guppy-stack` 과 `claude plugin update guppy-stack@guppy-stack` 을 실행해야 반영된다. 고치면서 시험할 때는 설치하지 않고 `claude --plugin-dir <이 폴더>` 로 띄우면 된다.
+설치하면 플러그인 사본이 `~/.claude/plugins/cache/`에 생긴다. 이 저장소를 고친 뒤에는 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `claude plugin marketplace update guppy-stack` 과 `claude plugin update guppy-stack@guppy-stack` 을 실행해야 반영된다. 버전이 같으면 갱신하지 않는다. 고치면서 시험할 때는 설치하지 않고 `claude --plugin-dir <이 폴더>` 로 띄우면 된다.
 
 필요한 것: Node 20 이상, Herdr(`hc`), Claude Code. 화면 확인에는 ego lite.
 
