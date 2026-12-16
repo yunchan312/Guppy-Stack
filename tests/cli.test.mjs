@@ -94,7 +94,7 @@ test('a run goes from goal to retrospective and the report follows every stage',
   assert.equal(verified.json.stage, 'retro', JSON.stringify(verified.json));
   assert.equal(run.state().attempts[0].result, 'pass');
 
-  run.write('retro.md', '## 맞은 가설과 틀린 가설\nH1 채택, H2 기각\n\n## 예상과 어긋난 점\n없음\n\n## 다음에 구조로 고칠 것\n할인율 타입에 단위를 붙인다\n\n## BrainClone\n기록할 트리거 없음\n');
+  run.write('retro.md', '## 맞은 가설과 틀린 가설\nH1 채택, H2 기각\n\n## 예상과 어긋난 점\n없음\n\n## 다음에 구조로 고칠 것\n할인율 타입에 단위를 붙인다\n\n## guppy-stack 개선 제안\n없음. 단계와 통과 조건이 이 일에 맞았다\n\n## BrainClone\n기록할 트리거 없음\n');
   const done = box.guppy(['next']);
   assert.equal(done.json.status, 'completed');
 

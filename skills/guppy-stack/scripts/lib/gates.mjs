@@ -15,7 +15,7 @@ const hasSection = (text, heading) => {
 export const ROOT_CAUSE_RE = /^Root cause:\s*\S.*\sbecause\s+\S.*/im;
 export const VERDICT_RE = /^VERDICT:\s*(PASS|FAIL)\b/m;
 export const SOLUTION_HEADINGS = ['고른 안', '기각한 안', '되돌릴 조건'];
-export const RETRO_HEADINGS = ['맞은 가설과 틀린 가설', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'BrainClone'];
+export const RETRO_HEADINGS = ['맞은 가설과 틀린 가설', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', 'BrainClone'];
 
 export function gateGoal(state, { redResults, evidenceCount, skipRed }) {
   const problems = [];

@@ -115,8 +115,10 @@ test('verify without a repro check needs evidence captured after the fix', () =>
   assert.deepEqual(gates.verifyFailures(state, { verify: 'VERDICT: PASS', checkResults: [], evidenceSinceFix: 1 }), []);
 });
 
-test('retro needs all four sections filled', () => {
+test('retro needs every section filled, including proposals for guppy-stack itself', () => {
   const full = gates.RETRO_HEADINGS.map((heading) => `## ${heading}\n내용\n`).join('\n');
   assert.deepEqual(gates.gateRetro({}, { retro: full }), []);
-  assert.equal(gates.gateRetro({}, { retro: '## 맞은 가설과 틀린 가설\nH1 채택\n' }).length, 3);
+  assert.equal(gates.gateRetro({}, { retro: '## 맞은 가설과 틀린 가설\nH1 채택\n' }).length, 4);
+  const withoutProposals = gates.RETRO_HEADINGS.filter((heading) => heading !== 'guppy-stack 개선 제안').map((heading) => `## ${heading}\n내용\n`).join('\n');
+  assert.match(gates.gateRetro({}, { retro: withoutProposals })[0], /guppy-stack 개선 제안/);
 });

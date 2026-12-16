@@ -20,7 +20,7 @@ const HINTS = {
   solution: 'solution.md 에 `## 고른 안`, `## 기각한 안`, `## 되돌릴 조건` 을 쓰세요.',
   fix: 'fixer 를 하나만 띄워 범위 안에서 고치게 하고, fix.md 에 무엇을 왜 바꿨는지 쓰세요.',
   verify: 'verifier 를 띄워 처음 재현을 다시 돌리게 하세요. verify.md 에 `VERDICT: PASS|FAIL` 이 있어야 합니다.',
-  retro: 'retro.md 에 회고를 쓰세요. BrainClone 기록 트리거도 여기서 점검합니다.',
+  retro: 'retro.md 에 회고를 쓰세요. guppy-stack 개선 제안과 BrainClone 기록 트리거 점검이 들어갑니다.',
 };
 
 export function runChecks(state, timeoutSeconds) {
