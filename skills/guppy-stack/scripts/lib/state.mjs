@@ -2,20 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { now, readJSON, writeJSON, slugify } from './util.mjs';
+import { DEFAULT_PLAYBOOK, PLAYBOOKS, stageKeys, stageLabel } from './playbooks.mjs';
 
-export const STAGES = [
-  { key: 'goal', label: '목표 정리' },
-  { key: 'hypotheses', label: '가설 수립' },
-  { key: 'investigate', label: '가설 검증' },
-  { key: 'diagnosis', label: '진단 보고' },
-  { key: 'solution', label: '해결 방법 탐색' },
-  { key: 'fix', label: '수정' },
-  { key: 'verify', label: '재검증' },
-  { key: 'retro', label: '회고' },
-];
-
-export const STAGE_KEYS = STAGES.map((stage) => stage.key);
-export const stageLabel = (key) => STAGES.find((stage) => stage.key === key)?.label ?? key;
+export { stageKeys, stageLabel };
 
 /** A failed re-verification sends the run back; two in a row reopen the premise. */
 export const FAILS_BEFORE_PREMISE = 2;
@@ -33,7 +22,13 @@ function runId(goal, ms) {
   return `${stamp}-${slugify(goal, 24)}`;
 }
 
-export function createRun({ goal, cwd, sessionId, terminalId, baseline }) {
+/** Every stage pending except the first, which is active. */
+export function freshStages(playbookKey, ms) {
+  const keys = PLAYBOOKS[playbookKey].stages.map((stage) => stage.key);
+  return Object.fromEntries(keys.map((key, index) => [key, index === 0 ? { status: 'active', startedMs: ms } : { status: 'pending' }]));
+}
+
+export function createRun({ goal, cwd, playbook = DEFAULT_PLAYBOOK, sessionId, terminalId, baseline }) {
   const ms = now();
   const id = runId(goal, ms);
   const dir = path.join(runsDir(), id);
@@ -41,6 +36,7 @@ export function createRun({ goal, cwd, sessionId, terminalId, baseline }) {
   const state = {
     id,
     goal,
+    playbook,
     cwd,
     sessionId: sessionId ?? null,
     terminalId: terminalId ?? null,
@@ -48,9 +44,9 @@ export function createRun({ goal, cwd, sessionId, terminalId, baseline }) {
     updatedMs: ms,
     status: 'running',
     statusReason: '',
-    stage: 'goal',
-    stages: Object.fromEntries(STAGE_KEYS.map((key) => [key, key === 'goal' ? { status: 'active', startedMs: ms } : { status: 'pending' }])),
-    brief: { symptom: '', repro: '', manualRepro: false, scope: [], done: [] },
+    stage: PLAYBOOKS[playbook].stages[0].key,
+    stages: freshStages(playbook, ms),
+    brief: { symptom: '', repro: '', manualRepro: false, scope: [...(PLAYBOOKS[playbook].defaultScope ?? [])], done: [] },
     checks: [],
     red: null,
     hypotheses: [],
@@ -60,7 +56,7 @@ export function createRun({ goal, cwd, sessionId, terminalId, baseline }) {
     baseline,
     children: [],
     humanInterventions: 0,
-    log: [{ ms, text: '실행 시작' }],
+    log: [{ ms, text: `실행 시작 — ${PLAYBOOKS[playbook].label}` }],
   };
   writeJSON(stateFile(dir), state);
   if (sessionId) writeJSON(activeFile(sessionId), { dir });
@@ -95,27 +91,28 @@ export const withLog = (state, text) => ({ ...state, log: [...state.log, { ms: n
 
 export function completeStage(state, key) {
   const ms = now();
-  const index = STAGE_KEYS.indexOf(key);
-  const nextKey = STAGE_KEYS[index + 1] ?? null;
+  const keys = stageKeys(state);
+  const nextKey = keys[keys.indexOf(key) + 1] ?? null;
   const stages = { ...state.stages, [key]: { ...state.stages[key], status: 'done', doneMs: ms } };
   if (nextKey) stages[nextKey] = { ...stages[nextKey], status: 'active', startedMs: ms };
   const base = { ...state, stages, stage: nextKey ?? key };
   const done = nextKey ? base : { ...base, status: 'completed', statusReason: '' };
-  return withLog(done, nextKey ? `「${stageLabel(key)}」 완료 → 「${stageLabel(nextKey)}」` : `「${stageLabel(key)}」 완료 — 실행 종료`);
+  return withLog(done, nextKey ? `「${stageLabel(state, key)}」 완료 → 「${stageLabel(state, nextKey)}」` : `「${stageLabel(state, key)}」 완료 — 실행 종료`);
 }
 
 /** Move back to an earlier stage; every stage from there on becomes pending again. */
 export function rewindTo(state, key, reason) {
   const ms = now();
-  const from = STAGE_KEYS.indexOf(key);
+  const keys = stageKeys(state);
+  const from = keys.indexOf(key);
   const stages = Object.fromEntries(
-    STAGE_KEYS.map((stageKey, index) => {
+    keys.map((stageKey, index) => {
       if (index < from) return [stageKey, state.stages[stageKey]];
       if (index === from) return [stageKey, { status: 'active', startedMs: ms }];
       return [stageKey, { status: 'pending' }];
     }),
   );
-  return withLog({ ...state, stages, stage: key }, `「${stageLabel(key)}」(으)로 되돌아감 — ${reason}`);
+  return withLog({ ...state, stages, stage: key }, `「${stageLabel(state, key)}」(으)로 되돌아감 — ${reason}`);
 }
 
 export const failsSincePremise = (state) =>

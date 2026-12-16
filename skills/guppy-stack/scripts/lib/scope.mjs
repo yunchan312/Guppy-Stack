@@ -77,11 +77,20 @@ export function changedSince(baseline, current) {
   return [...touched, ...restored].sort();
 }
 
+/** Files touched by commits made after the baseline. Used by playbooks that are allowed to commit. */
+export function committedSince(cwd, head) {
+  if (!head) return [];
+  const result = git(cwd, `diff --name-only ${head} HEAD`);
+  return result.code === 0 ? result.output.split('\n').map((line) => line.trim()).filter(Boolean) : [];
+}
+
 export function gitFacts(cwd, baseline) {
-  if (!baseline?.git) return { git: false, changed: [], headMoved: false };
+  if (!baseline?.git) return { git: false, changed: [], headMoved: false, committed: [] };
+  const headMoved = headSha(cwd) !== baseline.head;
   return {
     git: true,
     changed: changedSince(baseline, dirtyMap(cwd)),
-    headMoved: headSha(cwd) !== baseline.head,
+    headMoved,
+    committed: headMoved ? committedSince(cwd, baseline.head) : [],
   };
 }

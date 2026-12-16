@@ -9,7 +9,7 @@ export function decideStop(input, state) {
   return {
     block: true,
     reason: [
-      `guppy-stack 실행 ${state.id} 이(가) 「${stageLabel(state.stage)}」 단계에서 끝나지 않았습니다.`,
+      `guppy-stack 실행 ${state.id} 이(가) 「${stageLabel(state, state.stage)}」 단계에서 끝나지 않았습니다.`,
       '계속 진행해서 회고까지 마치세요. 더 갈 수 없으면 어디서 왜 막혔는지 적어 `guppy halt --reason "…"`,',
       '사람의 답이 필요하면 `guppy pause --reason "…"` 을 실행한 뒤 멈추세요.',
     ].join(' '),

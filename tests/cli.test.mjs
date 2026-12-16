@@ -39,14 +39,14 @@ function sandbox(sessionId) {
   return { repo, guppy, git, setDiscount };
 }
 
-function startRun(box) {
-  const init = box.guppy(['init', '--goal', '쿠폰을 쓰면 합계가 0원이 된다']);
+function startRun(box, extra = []) {
+  const init = box.guppy(['init', '--goal', '쿠폰을 쓰면 합계가 0원이 된다', ...extra]);
   assert.equal(init.code, 0, init.stderr);
   const dir = init.json.dir;
   const write = (name, text) => fs.writeFileSync(path.join(dir, name), text);
   const state = () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
   const report = () => fs.readFileSync(path.join(dir, 'report.html'), 'utf8');
-  return { dir, write, state, report };
+  return { dir, write, state, report, init: init.json };
 }
 
 function throughSolution(box, run) {
@@ -193,4 +193,124 @@ test('spawn refuses outside a Herdr terminal and says what to do instead', () =>
   const result = box.guppy(['spawn', 'investigator', '--task', 'H1 확인']);
   assert.equal(result.code, 1);
   assert.match(result.stderr, /subagent/);
+});
+
+const sections = (headings) => headings.map((heading) => `## ${heading}\n내용\n`).join('\n');
+const RETRO = sections(['맞은 판단과 틀린 판단', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', 'BrainClone']);
+
+test('the investigation playbook ends in a conclusion and refuses a changed work folder', () => {
+  const box = sandbox('session-investigate');
+  const run = startRun(box, ['--playbook', '조사']);
+  assert.equal(run.init.playbook, 'investigate');
+  assert.deepEqual(run.init.stages, ['질문 정리', '가설·질문 수립', '조사', '결론 보고', '회고']);
+
+  box.guppy(['brief', '--symptom', '할인이 어떻게 계산되는가', '--done', '계산식을 파일:줄로 인용한다']);
+  assert.equal(box.guppy(['next']).json.stage, 'hypotheses');
+  box.guppy(['hyp', 'add', '--claim', 'percent 를 그대로 곱한다', '--predict', '100 으로 나누는 코드가 없다', '--check', 'src/discount.mjs 읽기']);
+  assert.equal(box.guppy(['next']).json.stage, 'investigate');
+  box.guppy(['hyp', 'set', 'H1', '--status', 'rejected', '--evidence', 'src/discount.mjs:2']);
+  assert.equal(box.guppy(['next']).json.stage, 'report', 'an investigation may close with every hypothesis rejected');
+
+  run.write('diagnosis.md', sections(['결론', '근거', '확인하지 못한 것']));
+  box.setDiscount(FIXED);
+  const touched = box.guppy(['next']);
+  assert.equal(touched.code, 1);
+  assert.match(touched.json.problems.join(' '), /읽기만 하는 실행/);
+  box.setDiscount(BUGGY);
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+  run.write('retro.md', sections(['맞은 가설과 틀린 가설', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', 'BrainClone']));
+  assert.equal(box.guppy(['next']).json.status, 'completed');
+  assert.match(run.report(), /조사만/);
+});
+
+test('the making playbook wants a completion check that fails before the thing exists', () => {
+  const box = sandbox('session-make');
+  const run = startRun(box, ['--playbook', 'make']);
+  box.guppy(['brief', '--symptom', '할인 계산을 고친다', '--scope', 'src/**', '--done', '10% 쿠폰이 10%만 깎는다']);
+  box.guppy(['check', 'add', '--name', 'lint', '--kind', 'repro', '--cmd', 'npm run lint']);
+  const green = box.guppy(['next']);
+  assert.equal(green.code, 1);
+  assert.match(green.json.problems.join(' '), /만들기 전인데 통과/);
+  box.guppy(['check', 'rm', '--name', 'lint']);
+  box.guppy(['check', 'add', '--name', 'unit', '--kind', 'repro', '--cmd', 'npm test']);
+  assert.equal(box.guppy(['next']).json.stage, 'design');
+  run.write('solution.md', sections(['고른 안', '기각한 안', '되돌릴 조건']));
+  assert.equal(box.guppy(['next']).json.stage, 'build');
+  box.setDiscount(FIXED);
+  run.write('fix.md', '할인율을 100으로 나눔');
+  assert.equal(box.guppy(['next']).json.stage, 'verify');
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+  run.write('retro.md', RETRO);
+  assert.equal(box.guppy(['next']).json.status, 'completed');
+});
+
+test('the restructuring playbook pins behavior with checks that pass before and after', () => {
+  const box = sandbox('session-refactor');
+  const run = startRun(box, ['--playbook', '구조변경']);
+  box.guppy(['brief', '--symptom', 'discount 모듈을 정리한다', '--scope', 'src/**', '--done', '동작이 그대로다']);
+  assert.match(box.guppy(['next']).json.problems.join(' '), /동작을 고정할 검사가 없습니다/);
+  box.guppy(['check', 'add', '--name', 'unit', '--kind', 'static', '--cmd', 'npm test']);
+  assert.match(box.guppy(['next']).json.problems.join(' '), /바꾸기 전인데 실패/);
+  box.guppy(['check', 'rm', '--name', 'unit']);
+  box.guppy(['check', 'add', '--name', 'lint', '--kind', 'static', '--cmd', 'npm run lint']);
+  assert.equal(box.guppy(['next']).json.stage, 'design');
+  run.write('solution.md', sections(['지금 구조의 문제', '고른 안', '기각한 안', '되돌릴 조건']));
+  assert.equal(box.guppy(['next']).json.stage, 'change');
+  box.setDiscount('return amount - amount * percent; // moved');
+  run.write('fix.md', '주석 추가');
+  assert.equal(box.guppy(['next']).json.stage, 'verify');
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro', 'no evidence file is needed when the pinned checks pass');
+});
+
+test('the flush playbook may commit, and two failed checks reopen the plan with a premise note', () => {
+  const box = sandbox('session-flush');
+  const run = startRun(box, ['--playbook', 'flush', '--cwd', box.repo]);
+  assert.deepEqual(run.state().brief.scope, ['**']);
+  run.write('candidates.md', sections(['읽은 report', '새로 넣을 것', '정리할 것', '기록하지 않는 것']));
+  assert.equal(box.guppy(['next']).json.stage, 'plan');
+  run.write('plan.md', sections(['쓸 곳', '정리 방법', '상한과 순서']));
+  assert.equal(box.guppy(['next']).json.stage, 'write');
+  assert.match(box.guppy(['next']).json.problems.join(' '), /바뀐 파일이 없습니다/);
+
+  fs.writeFileSync(path.join(box.repo, 'note.md'), '새 기록\n');
+  box.git(['add', '-A']);
+  box.git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'docs: note']);
+  run.write('fix.md', 'note.md 추가');
+  assert.equal(box.guppy(['next']).json.stage, 'verify', 'a commit made by the run counts as its change');
+
+  run.write('verify.md', 'VERDICT: FAIL\n');
+  assert.equal(box.guppy(['next']).json.stage, 'write');
+  box.guppy(['next']);
+  run.write('verify.md', 'VERDICT: FAIL\n');
+  assert.equal(box.guppy(['next']).json.stage, 'plan', 'two failures in a row go back to the plan');
+  assert.match(box.guppy(['next']).json.problems.join(' '), /premise\.md/);
+  run.write('premise.md', '전제: 규칙을 잘못 읽었다\n');
+  assert.equal(box.guppy(['next']).json.stage, 'write');
+});
+
+test('the session retrospective writes its report and then runs the flush stages', () => {
+  const box = sandbox('session-session');
+  const run = startRun(box, ['--playbook', '세션 회고', '--cwd', box.repo]);
+  assert.deepEqual(run.init.stages, ['세션 훑기', '세션 report', 'report 읽기', '기록 계획', '기록', '규칙 대조', '회고']);
+  run.write('collect.md', sections(['한 일', '사용자가 바로잡은 것', '막히거나 되돌아간 곳']));
+  assert.equal(box.guppy(['next']).json.stage, 'session-report');
+  assert.match(box.guppy(['next']).json.problems.join(' '), /session-report\.md/);
+  run.write('session-report.md', sections(['guppy-stack 개선 제안', 'BrainClone 에 넣을 것']));
+  assert.equal(box.guppy(['next']).json.stage, 'collect');
+  assert.match(run.report(), /세션 report/);
+});
+
+test('the playbook can be switched only before the first stage closes', () => {
+  const box = sandbox('session-switch');
+  const run = startRun(box);
+  const switched = box.guppy(['switch', '--to', '조사만', '--reason', '고칠지는 나중에 정한다']);
+  assert.equal(switched.json.playbook, 'investigate');
+  assert.equal(run.state().stage, 'goal');
+  box.guppy(['brief', '--symptom', '왜 0원이 되는가', '--done', '원인을 인용한다']);
+  assert.equal(box.guppy(['next']).json.stage, 'hypotheses');
+  assert.equal(box.guppy(['switch', '--to', 'fix', '--reason', '고치기로 함']).code, 1);
+  assert.equal(box.guppy(['init', '--goal', 'x', '--playbook', '없는것']).code, 1);
+  assert.equal(box.guppy(['playbooks']).json.length, 6);
 });

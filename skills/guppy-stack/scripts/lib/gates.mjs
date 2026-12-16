@@ -14,8 +14,42 @@ const hasSection = (text, heading) => {
 
 export const ROOT_CAUSE_RE = /^Root cause:\s*\S.*\sbecause\s+\S.*/im;
 export const VERDICT_RE = /^VERDICT:\s*(PASS|FAIL)\b/m;
-export const SOLUTION_HEADINGS = ['고른 안', '기각한 안', '되돌릴 조건'];
-export const RETRO_HEADINGS = ['맞은 가설과 틀린 가설', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', 'BrainClone'];
+
+/** A note must exist and have every listed `##` section filled in. */
+export function gateSections(text, file, headings) {
+  if (!filled(text)) return [`${file}.md 가 없습니다.`];
+  return headings.filter((heading) => !hasSection(text, heading)).map((heading) => `${file}.md 에 \`## ${heading}\` 내용이 없습니다.`);
+}
+
+/**
+ * The brief gate of playbooks other than bug fix. `baseline` says how the checks must behave before any change:
+ *   optional  nothing is required of them (investigation)
+ *   accept    acceptance checks, if any, fail now and pass once the thing is built (making)
+ *   green     at least one check, and all of them pass now, pinning the behavior (restructuring)
+ */
+export function gateBrief(state, spec, { redResults, skipRed }) {
+  const problems = [];
+  const { brief, checks } = state;
+  if (!filled(brief.symptom)) problems.push('무엇을 하려는지가 비어 있습니다 (`brief --symptom`).');
+  if (spec.scope && brief.scope.length === 0) problems.push('건드려도 되는 범위가 없습니다 (`brief --scope "src/**"`).');
+  if (brief.done.length === 0) problems.push('완료 기준이 없습니다 (`brief --done "…"`).');
+  const failing = (kind) => redResults.filter((result) => result.kind === kind && result.code !== 0);
+
+  if (spec.baseline === 'green') {
+    if (checks.length === 0) problems.push('동작을 고정할 검사가 없습니다. 지금 통과하는 검사를 하나 이상 넣으세요 (`check add --kind static --cmd "…"`). 구조를 바꾼 뒤에도 같은 검사가 통과해야 합니다.');
+    const red = redResults.filter((result) => result.code !== 0);
+    if (red.length > 0) problems.push(`바꾸기 전인데 실패하는 검사가 있습니다(${red.map((r) => r.name).join(', ')}). 동작을 고정하지 못합니다. 검사를 고치거나 빼세요.`);
+  }
+  if (spec.baseline === 'accept') {
+    const accept = checks.filter((check) => check.kind === 'repro');
+    const green = redResults.filter((result) => result.kind === 'repro' && result.code === 0);
+    if (accept.length > 0 && green.length === accept.length && !skipRed) {
+      problems.push(`완료 검사가 만들기 전인데 통과합니다(${green.map((r) => r.name).join(', ')}). 아직 없는 것을 확인하는 검사가 아닙니다. 검사를 고치거나 이유와 함께 \`next --skip-red "<이유>"\` 를 쓰세요.`);
+    }
+    if (failing('static').length > 0) problems.push(`정적 검사가 만들기 전부터 실패합니다(${failing('static').map((r) => r.name).join(', ')}). 검사를 좁히거나 빼세요.`);
+  }
+  return problems;
+}
 
 export function gateGoal(state, { redResults, evidenceCount, skipRed }) {
   const problems = [];
@@ -62,13 +96,14 @@ export function gateHypotheses(state, { premiseMs }) {
   return problems;
 }
 
-export function gateInvestigate(state) {
+export function gateJudged(state, need = ['adopted']) {
   const problems = [];
+  if (state.hypotheses.length === 0) problems.push('가설이나 질문이 없습니다 (`hyp add`).');
   const open = state.hypotheses.filter((h) => h.status === 'open');
   if (open.length > 0) problems.push(`아직 결과가 없는 가설: ${open.map((h) => h.id).join(', ')} (\`hyp set <id> --status …\`).`);
   const noEvidence = state.hypotheses.filter((h) => h.status !== 'open' && !filled(h.evidence));
   if (noEvidence.length > 0) problems.push(`증거 없이 판정한 가설: ${noEvidence.map((h) => h.id).join(', ')}.`);
-  if (!state.hypotheses.some((h) => h.status === 'adopted')) {
+  if (need.length > 0 && !state.hypotheses.some((h) => need.includes(h.status))) {
     problems.push('채택된 가설이 없습니다. 가설을 더 세우려면 `back --to hypotheses --reason "…"`, 더 갈 수 없으면 `halt --reason "…"`.');
   }
   return problems;
@@ -80,47 +115,47 @@ export function gateDiagnosis(_state, { diagnosis }) {
   return [];
 }
 
-export function gateSolution(_state, { solution }) {
-  if (!filled(solution)) return ['solution.md 가 없습니다.'];
-  return SOLUTION_HEADINGS.filter((heading) => !hasSection(solution, heading)).map((heading) => `solution.md 에 \`## ${heading}\` 내용이 없습니다.`);
-}
+/** What the run changed: the working tree, plus its own commits in playbooks that are allowed to commit. */
+export const changedFiles = (git, allowCommit) => (allowCommit ? [...new Set([...git.changed, ...(git.committed ?? [])])].sort() : git.changed);
 
-function gitProblems(state, git) {
+function gitProblems(state, git, allowCommit = false) {
   const problems = [];
   if (!git.git) return problems;
-  if (git.headMoved) problems.push('실행 도중 커밋이 생겼습니다. 이 실행은 커밋하지 않습니다. 사람이 직접 커밋한 것이라면 `accept-head` 로 기준을 옮기세요.');
-  const outside = outOfScope(git.changed, state.brief.scope);
+  if (git.headMoved && !allowCommit) problems.push('실행 도중 커밋이 생겼습니다. 이 실행은 커밋하지 않습니다. 사람이 직접 커밋한 것이라면 `accept-head` 로 기준을 옮기세요.');
+  const outside = outOfScope(changedFiles(git, allowCommit), state.brief.scope);
   if (outside.length > 0) problems.push(`범위 밖 파일이 바뀌었습니다: ${outside.join(', ')}. 되돌리거나, 사람에게 범위를 넓혀도 되는지 물으세요.`);
   return problems;
 }
 
-export function gateFix(state, { fix, git }) {
-  const problems = gitProblems(state, git);
-  if (!filled(fix)) problems.push('fix.md 가 없습니다. 무엇을 왜 바꿨는지 적으세요.');
-  if (git.git && git.changed.length === 0) problems.push('바뀐 파일이 없습니다.');
+export function gateChanges(state, { note, noteName = 'fix', git, allowCommit = false }) {
+  const problems = gitProblems(state, git, allowCommit);
+  if (!filled(note)) problems.push(`${noteName}.md 가 없습니다. 무엇을 왜 바꿨는지 적으세요.`);
+  if (git.git && changedFiles(git, allowCommit).length === 0) problems.push('바뀐 파일이 없습니다.');
   return problems;
 }
 
+/** A read-only stage must leave the work folder as it found it. */
+export function gateUntouched(git) {
+  if (!git.git) return [];
+  const touched = changedFiles(git, true);
+  return touched.length > 0 || git.headMoved ? [`읽기만 하는 실행인데 작업 폴더가 바뀌었습니다: ${touched.join(', ') || '커밋 발생'}. 되돌리세요.`] : [];
+}
+
 /** Problems that mean "not ready to judge yet" — they do not count as a failed attempt. */
-export function verifyPreconditions(state, { verify, git }) {
-  const problems = gitProblems(state, git);
+export function verifyPreconditions(state, { verify, git, allowCommit = false }) {
+  const problems = gitProblems(state, git, allowCommit);
   if (!filled(verify)) problems.push('verify.md 가 없습니다. verifier 가 판정을 써야 합니다.');
   else if (!VERDICT_RE.test(verify)) problems.push('verify.md 에 `VERDICT: PASS` 또는 `VERDICT: FAIL` 줄이 없습니다.');
   return problems;
 }
 
 /** The judgment itself: every check green, the verifier says PASS, and there is something to show for it. */
-export function verifyFailures(state, { verify, checkResults, evidenceSinceFix }) {
+export function verifyFailures(state, { verify, checkResults, evidenceSinceFix, evidenceWithoutRepro = true }) {
   const failures = [];
   const red = checkResults.filter((result) => result.code !== 0);
   if (red.length > 0) failures.push(`실패한 검사: ${red.map((r) => `${r.name}(exit ${r.code})`).join(', ')}.`);
   if (verify.match(VERDICT_RE)?.[1] === 'FAIL') failures.push('verifier 판정이 FAIL 입니다.');
   const hasRepro = state.checks.some((check) => check.kind === 'repro');
-  if (!hasRepro && evidenceSinceFix === 0) failures.push('재현 검사가 없는 실행인데 수정 뒤의 증거가 evidence/ 에 없습니다.');
+  if (evidenceWithoutRepro && !hasRepro && evidenceSinceFix === 0) failures.push('명령으로 확인하는 검사가 없는 실행인데 변경 뒤의 증거가 evidence/ 에 없습니다.');
   return failures;
-}
-
-export function gateRetro(_state, { retro }) {
-  if (!filled(retro)) return ['retro.md 가 없습니다.'];
-  return RETRO_HEADINGS.filter((heading) => !hasSection(retro, heading)).map((heading) => `retro.md 에 \`## ${heading}\` 내용이 없습니다.`);
 }

@@ -4,7 +4,9 @@ import { gitFacts } from './scope.mjs';
 import { listTerminals } from './hc.mjs';
 import { renderReport } from './render.mjs';
 
-export const NOTES = ['diagnosis', 'solution', 'fix', 'verify', 'retro', 'premise'];
+import { NOTE_NAMES } from './playbooks.mjs';
+
+export const NOTES = NOTE_NAMES;
 
 export const notePath = (dir, name) => path.join(dir, `${name}.md`);
 export const reportPath = (dir) => path.join(dir, 'report.html');

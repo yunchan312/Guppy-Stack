@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { asList, now, parseArgs, readJSON } from './lib/util.mjs';
-import { STAGE_KEYS, createRun, guppyHome, loadRun, resolveRunDir, rewindTo, saveRun, stageLabel, withLog } from './lib/state.mjs';
+import { asList, now, parseArgs, readJSON, writeJSON } from './lib/util.mjs';
+import { createRun, freshStages, guppyHome, loadRun, resolveRunDir, rewindTo, saveRun, withLog } from './lib/state.mjs';
+import { DEFAULT_PLAYBOOK, PLAYBOOKS, findPlaybook, playbookOf, stageKeys, stageLabel } from './lib/playbooks.mjs';
 import { headSha, takeBaseline } from './lib/scope.mjs';
 import { advance, runChecks } from './lib/advance.mjs';
 import { reportPath, writeReport } from './lib/report.mjs';
@@ -41,21 +43,62 @@ function openInBrowser(file) {
   spawn(opener, [file], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
 }
 
+const expandHome = (value) => (value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value);
+const playbookNames = () => Object.values(PLAYBOOKS).map((playbook) => playbook.key).join(' | ');
+const pickPlaybook = (name) => findPlaybook(name) ?? fail(`playbook 은 ${playbookNames()} 입니다.`);
+const describeStages = (state) => playbookOf(state).stages.map((stage) => stage.label);
+
+const flushMarker = () => path.join(guppyHome(), 'flushed.json');
+
+/** Finished runs a flush has not read yet (or every finished run with --all). */
+function unflushedRuns(all) {
+  const since = all ? 0 : (readJSON(flushMarker(), {}).lastFlushMs ?? 0);
+  const root = path.join(guppyHome(), 'runs');
+  if (!fs.existsSync(root)) return [];
+  return fs
+    .readdirSync(root)
+    .sort()
+    .map((id) => ({ dir: path.join(root, id), state: readJSON(path.join(root, id, 'state.json')) }))
+    .filter(({ state }) => state && state.createdMs > since && (state.status === 'completed' || state.status === 'halted'))
+    .map(({ dir, state }) => ({ run: state.id, playbook: playbookOf(state).key, status: state.status, goal: state.goal, cwd: state.cwd, dir, retro: fs.existsSync(path.join(dir, 'retro.md')) }));
+}
+
 const commands = {
+  reports: ({ flags }) => unflushedRuns(Boolean(flags.all)),
+
+  /** The playbooks the orchestrator chooses from. */
+  playbooks: () => Object.values(PLAYBOOKS).map(({ key, label, when, stages }) => ({ key, label, when, stages: stages.map((stage) => stage.label) })),
+
   init({ flags }) {
     const goal = need(flags, 'goal');
-    const cwd = path.resolve(typeof flags.cwd === 'string' ? flags.cwd : process.cwd());
+    const playbook = typeof flags.playbook === 'string' ? pickPlaybook(flags.playbook) : PLAYBOOKS[DEFAULT_PLAYBOOK];
+    const cwd = path.resolve(typeof flags.cwd === 'string' ? flags.cwd : expandHome(playbook.defaultCwd ?? process.cwd()));
     if (!fs.existsSync(cwd)) fail(`작업 폴더가 없습니다: ${cwd}`);
     const { dir, state } = createRun({
       goal,
       cwd,
+      playbook: playbook.key,
       sessionId: process.env.CLAUDE_CODE_SESSION_ID,
       terminalId: process.env.HC_TERMINAL_ID,
       baseline: takeBaseline(cwd),
     });
     const report = writeReport(dir, state);
     if (!flags['no-open'] && !process.env.GUPPY_NO_OPEN) openInBrowser(report);
-    return { run: state.id, dir, report, herdr: hcAvailable(), git: state.baseline.git };
+    return { run: state.id, playbook: playbook.key, guide: path.join(SKILL_DIR, 'playbooks', `${playbook.key}.md`), stages: describeStages(state), cwd, dir, report, herdr: hcAvailable(), git: state.baseline.git };
+  },
+
+  /** Change the playbook. Only before the first stage closes: after that the run has work shaped by the old one. */
+  switch({ flags }) {
+    const playbook = pickPlaybook(need(flags, 'to'));
+    const reason = need(flags, 'reason');
+    const { state } = mutate(flags, (current) => {
+      if (current.stage !== stageKeys(current)[0]) fail('첫 단계를 닫은 뒤에는 playbook 을 바꿀 수 없습니다. `halt` 하고 새 실행을 시작하세요.');
+      if (playbook.defaultCwd && path.resolve(expandHome(playbook.defaultCwd)) !== current.cwd) fail(`${playbook.label} 은(는) 작업 폴더가 달라 새 실행으로 시작해야 합니다 (\`init --playbook ${playbook.key}\`).`);
+      const brief = { ...current.brief, scope: current.brief.scope.length ? current.brief.scope : [...(playbook.defaultScope ?? [])] };
+      const switched = { ...current, playbook: playbook.key, stage: playbook.stages[0].key, stages: freshStages(playbook.key, now()), brief };
+      return withLog(switched, `playbook 변경 → ${playbook.label} — ${reason}`);
+    });
+    return { playbook: state.playbook, guide: path.join(SKILL_DIR, 'playbooks', `${state.playbook}.md`), stages: describeStages(state) };
   },
 
   brief({ flags }) {
@@ -122,14 +165,17 @@ const commands = {
       return { state: result.state, extra: result };
     });
     if (!extra.ok) process.exitCode = 1;
-    return { ok: extra.ok, status: state.status, stage: state.stage, stageLabel: stageLabel(state.stage), problems: extra.problems, next: extra.hint };
+    // A finished flush is the line the next flush reads reports from.
+    if (state.status === 'completed' && playbookOf(state).allowCommit) writeJSON(flushMarker(), { lastFlushMs: state.createdMs, run: state.id });
+    return { ok: extra.ok, status: state.status, stage: state.stage, stageLabel: stageLabel(state, state.stage), problems: extra.problems, next: extra.hint };
   },
 
   back({ flags }) {
-    const to = STAGE_KEYS.includes(flags.to) ? flags.to : fail(`--to 는 ${STAGE_KEYS.join(' | ')} 입니다.`);
     const reason = need(flags, 'reason');
     const { state } = mutate(flags, (current) => {
-      if (STAGE_KEYS.indexOf(to) >= STAGE_KEYS.indexOf(current.stage)) fail('앞 단계로만 되돌아갈 수 있습니다.');
+      const keys = stageKeys(current);
+      const to = keys.includes(flags.to) ? flags.to : fail(`--to 는 ${keys.join(' | ')} 입니다.`);
+      if (keys.indexOf(to) >= keys.indexOf(current.stage)) fail('앞 단계로만 되돌아갈 수 있습니다.');
       return rewindTo(current, to, reason);
     });
     return { stage: state.stage };
@@ -203,9 +249,10 @@ const commands = {
       run: state.id,
       dir,
       report: reportPath(dir),
+      playbook: playbookOf(state).key,
       status: state.status,
       stage: state.stage,
-      stageLabel: stageLabel(state.stage),
+      stageLabel: stageLabel(state, state.stage),
       hypotheses: state.hypotheses.map(({ id, status }) => `${id}:${status}`),
       attempts: state.attempts.map(({ n, result }) => `${n}:${result}`),
       children: state.children.map(({ name, role }) => `${name}(${role})`),

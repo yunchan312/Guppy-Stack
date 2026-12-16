@@ -1,7 +1,7 @@
 {
   "name": "guppy-stack",
   "description": "guppy의 개인 하네스. /guppy-stack <시킬 일> 로 가설 수립부터 수정, 재검증, 회고까지 Herdr 하위 에이전트와 함께 진행하고 HTML 보고서를 남긴다.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "author": {
     "name": "guppy"
   }

@@ -4,7 +4,10 @@ import { changedSince, inScope, outOfScope } from '../skills/guppy-stack/scripts
 import { escapeHtml, renderMarkdown } from '../skills/guppy-stack/scripts/lib/md.mjs';
 import { duration, renderReport } from '../skills/guppy-stack/scripts/lib/render.mjs';
 import { decideStop } from '../skills/guppy-stack/scripts/lib/stop-hook.mjs';
-import { STAGE_KEYS, completeStage, failsSincePremise, rewindTo } from '../skills/guppy-stack/scripts/lib/state.mjs';
+import { completeStage, failsSincePremise, rewindTo } from '../skills/guppy-stack/scripts/lib/state.mjs';
+import { PLAYBOOKS, findPlaybook } from '../skills/guppy-stack/scripts/lib/playbooks.mjs';
+
+const STAGE_KEYS = PLAYBOOKS.fix.stages.map((stage) => stage.key);
 import { parseArgs } from '../skills/guppy-stack/scripts/lib/util.mjs';
 
 test('scope globs: ** crosses folders, * stays in one, a trailing slash covers the folder', () => {

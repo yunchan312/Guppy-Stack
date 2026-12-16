@@ -1,4 +1,4 @@
-import { STAGES, stageLabel } from './state.mjs';
+import { playbookOf, stageLabel, stageSpec } from './playbooks.mjs';
 import { escapeHtml as e, renderMarkdown } from './md.mjs';
 
 const REFRESH_SECONDS = 5;
@@ -34,7 +34,7 @@ const list = (items) => (items.length ? `<ul>${items.map((item) => `<li>${e(item
 const badge = (kind, text) => `<span class="badge ${kind}">${e(text)}</span>`;
 
 function stepper(state) {
-  const items = STAGES.map(({ key, label }, index) => {
+  const items = playbookOf(state).stages.map(({ key, label }, index) => {
     const status = state.stages[key]?.status ?? 'pending';
     const mark = status === 'done' ? '✓' : String(index + 1);
     return `<li class="${status}"><span class="dot">${mark}</span><span class="name">${e(label)}</span></li>`;
@@ -46,13 +46,13 @@ function header(state, nowMs) {
   const endMs = state.status === 'running' || state.status === 'paused' ? nowMs : state.updatedMs;
   const reason = state.statusReason ? `<p class="reason">${e(state.statusReason)}</p>` : '';
   return `<header>
-  <div class="top">${badge(state.status, STATUS_TEXT[state.status] ?? state.status)}<span class="meta">${e(state.id)}</span></div>
+  <div class="top">${badge(state.status, STATUS_TEXT[state.status] ?? state.status)}${badge('playbook', playbookOf(state).label)}<span class="meta">${e(state.id)}</span></div>
   <h1>${e(state.goal)}</h1>
   ${reason}
   <dl class="facts">
-    <div><dt>현재 단계</dt><dd>${e(state.status === 'completed' ? '끝' : stageLabel(state.stage))}</dd></div>
+    <div><dt>현재 단계</dt><dd>${e(state.status === 'completed' ? '끝' : stageLabel(state, state.stage))}</dd></div>
     <div><dt>경과</dt><dd>${e(duration(endMs - state.createdMs))}</dd></div>
-    <div><dt>수정 시도</dt><dd>${state.attempts.length}회</dd></div>
+    <div><dt>확인 시도</dt><dd>${state.attempts.length}회</dd></div>
     <div><dt>사람 개입</dt><dd>${state.humanInterventions}회</dd></div>
     <div><dt>작업 폴더</dt><dd><code>${e(state.cwd)}</code></dd></div>
     <div><dt>갱신</dt><dd>${e(dateTime(nowMs))}</dd></div>
@@ -64,6 +64,8 @@ function header(state, nowMs) {
 function goalSection(state) {
   const { brief, checks, red } = state;
   if (!brief.symptom && !brief.repro) return section('goal', '목표', empty('아직 정리되지 않았습니다.'));
+  const isFix = playbookOf(state).key === 'fix';
+  const repro = brief.repro ? `<h3>${isFix ? '재현 방법' : '확인 방법'}</h3><p>${e(brief.repro)}${brief.manualRepro ? ' <span class="note">(수동 재현)</span>' : ''}</p>` : '';
   const checkRows = checks
     .map((check) => {
       const before = red?.results.find((result) => result.name === check.name);
@@ -72,13 +74,13 @@ function goalSection(state) {
     })
     .join('');
   const checkTable = checks.length
-    ? `<h3>검사</h3><table><thead><tr><th>이름</th><th>종류</th><th>명령</th><th>수정 전 결과</th></tr></thead><tbody>${checkRows}</tbody></table>`
+    ? `<h3>검사</h3><table><thead><tr><th>이름</th><th>종류</th><th>명령</th><th>변경 전 결과</th></tr></thead><tbody>${checkRows}</tbody></table>`
     : '';
   return section(
     'goal',
     '목표',
-    `<h3>증상</h3><p>${e(brief.symptom)}</p>
-<h3>재현 방법</h3><p>${e(brief.repro)}${brief.manualRepro ? ' <span class="note">(수동 재현)</span>' : ''}</p>
+    `<h3>${isFix ? '증상' : '할 일'}</h3><p>${e(brief.symptom)}</p>
+${repro}
 <h3>건드려도 되는 범위</h3>${list(brief.scope)}
 <h3>완료 기준</h3>${list(brief.done)}
 ${checkTable}${red?.skipped ? `<p class="warn">수정 전 실패 확인을 건너뜀: ${e(red.skipped)}</p>` : ''}`,
@@ -103,12 +105,14 @@ function hypothesesSection(state) {
 
 const noteSection = (id, title, text, placeholder) => section(id, title, text.trim() ? `<div class="md">${renderMarkdown(text)}</div>` : empty(placeholder));
 
-function fixSection(state, files, git) {
+function changesSection(state, files, git, { changes: noteName, title }) {
+  const all = playbookOf(state).allowCommit ? [...new Set([...git.changed, ...(git.committed ?? [])])].sort() : git.changed;
   const changed = git.git
-    ? `<h3>바뀐 파일</h3>${list(git.changed)}`
+    ? `<h3>바뀐 파일</h3>${list(all)}`
     : '<p class="warn">git 저장소가 아니라 바뀐 파일과 범위를 검사하지 못했습니다.</p>';
-  const body = files.fix.trim() ? `<div class="md">${renderMarkdown(files.fix)}</div>${changed}` : empty('아직 수정하지 않았습니다.');
-  return section('fix', '수정', body);
+  const text = files[noteName] ?? '';
+  const body = text.trim() ? `<div class="md">${renderMarkdown(text)}</div>${changed}` : empty('아직 바꾸지 않았습니다.');
+  return section('changes', title, body);
 }
 
 function attemptBlock(attempt) {
@@ -132,8 +136,8 @@ function verifySection(state, files) {
   const attempts = state.attempts.map(attemptBlock).join('');
   const report = files.verify.trim() ? `<h3>verifier 보고</h3><div class="md">${renderMarkdown(files.verify)}</div>` : '';
   const notRun = state.checks.length === 0 ? '<p class="warn">명령으로 돌린 검사가 없습니다. 증거 파일로만 판정합니다.</p>' : '';
-  const body = attempts || report ? `${attempts}${report}${notRun}` : empty('아직 재검증하지 않았습니다.');
-  return section('verify', '재검증', body);
+  const body = attempts || report ? `${attempts}${report}${notRun}` : empty('아직 확인하지 않았습니다.');
+  return section('verify', stageSpec(state, 'verify')?.label ?? '확인', body);
 }
 
 function evidenceSection(files) {
@@ -191,7 +195,7 @@ pre{background:var(--soft);padding:12px 14px;border-radius:8px;overflow-x:auto;m
 .top{display:flex;gap:10px;align-items:center}.meta,.note{color:var(--mute);font-size:13px;font-weight:400}
 .reason{color:var(--bad)}.warn{color:var(--warn)}.empty{color:var(--mute)}
 .badge{display:inline-block;font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
-.badge.running{color:var(--accent)}.badge.paused{color:var(--warn)}.badge.completed,.badge.ok,.badge.h-adopted{color:var(--ok)}
+.badge.running,.badge.playbook{color:var(--accent)}.badge.paused{color:var(--warn)}.badge.completed,.badge.ok,.badge.h-adopted{color:var(--ok)}
 .badge.halted,.badge.bad{color:var(--bad)}.badge.h-rejected,.badge.h-open,.badge.h-inconclusive{color:var(--mute)}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px 18px;margin:14px 0 4px}
 .facts dt{font-size:12px;color:var(--mute)}.facts dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
@@ -218,7 +222,19 @@ figure{margin:0}figure img{width:100%;border:1px solid var(--line);border-radius
 export function renderReport(state, files, { terminals = [], git = { git: false, changed: [] }, nowMs = Date.now() } = {}) {
   const live = state.status === 'running' || state.status === 'paused';
   const refresh = live ? `<meta http-equiv="refresh" content="${REFRESH_SECONDS}">` : '';
-  const premise = files.premise.trim() ? noteSection('premise', '전제 재검토', files.premise, '') : '';
+  const body = playbookOf(state).report
+    .map((item) => {
+      if (item === 'goal') return goalSection(state);
+      if (item === 'hypotheses') return hypothesesSection(state);
+      if (item === 'verify') return verifySection(state, files);
+      if (item === 'evidence') return evidenceSection(files);
+      if (item.changes) return changesSection(state, files, git, item);
+      const text = files[item.note] ?? '';
+      // The premise note only exists after two failures in a row.
+      if (item.note === 'premise' && !text.trim()) return '';
+      return noteSection(item.note, item.title, text, '아직 쓰지 않았습니다.');
+    })
+    .join('\n');
   return `<!doctype html>
 <html lang="ko">
 <head>
@@ -231,15 +247,8 @@ ${refresh}
 <body>
 <main>
 ${header(state, nowMs)}
-${goalSection(state)}
-${hypothesesSection(state)}
-${premise}
-${noteSection('diagnosis', '진단', files.diagnosis, '아직 진단하지 않았습니다.')}
-${noteSection('solution', '해결 방법', files.solution, '아직 해결 방법을 정하지 않았습니다.')}
-${fixSection(state, files, git)}
-${verifySection(state, files)}
-${evidenceSection(files)}
-${noteSection('retro', '회고', files.retro, '작업이 완료되면 회고를 씁니다.')}
+${body}
+${noteSection('retro', '회고', files.retro ?? '', '작업이 완료되면 회고를 씁니다.')}
 ${childrenSection(state, terminals)}
 ${logSection(state)}
 </main>
