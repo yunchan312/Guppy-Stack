@@ -15,7 +15,7 @@ const BUGGY = 'return amount - amount * percent;';
 const FIXED = 'return amount - (amount * percent) / 100;';
 
 /** A fresh copy of the sample project in its own git repo, with its own guppy home. */
-function sandbox(sessionId) {
+function sandbox(sessionId, sessionEnv = 'CLAUDE_CODE_SESSION_ID') {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'guppy-test-'));
   const repo = path.join(base, 'repo');
   fs.cpSync(FIXTURE, repo, { recursive: true });
@@ -23,7 +23,9 @@ function sandbox(sessionId) {
   git(['init', '-q']);
   git(['add', '-A']);
   git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init']);
-  const env = { ...process.env, GUPPY_HOME: path.join(base, 'home'), GUPPY_NO_OPEN: '1', CLAUDE_CODE_SESSION_ID: sessionId, GUPPY_RUN: '' };
+  const env = { ...process.env, GUPPY_HOME: path.join(base, 'home'), GUPPY_NO_OPEN: '1', GUPPY_RUN: '' };
+  for (const key of ['CLAUDE_CODE_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_THREAD_ID']) delete env[key];
+  env[sessionEnv] = sessionId;
   delete env.HC_TERMINAL_ID;
   delete env.NODE_TEST_CONTEXT; // otherwise the sample project's own `node --test` reports through this runner and exits 0
   const guppy = (args, input) => {
@@ -529,5 +531,20 @@ for (const playbook of Object.values(PLAYBOOKS)) {
     assert.deepEqual(splitSections(run.doc()).sections.map(({ heading }) => heading), headingsOf(playbook));
     const documents = fs.readdirSync(run.dir).filter((name) => name.endsWith('.md') && name !== 'verify.md');
     assert.deepEqual(documents, ['run.md']);
+  });
+}
+
+for (const sessionEnv of ['CODEX_SESSION_ID', 'CODEX_THREAD_ID']) {
+  test(`a Codex session (${sessionEnv}) finds its own run and its Stop hook blocks once`, () => {
+    const box = sandbox('codex-1', sessionEnv);
+    const run = startRun(box);
+    const status = box.guppy(['status']);
+    assert.equal(status.code, 0, status.stderr);
+    assert.equal(run.state().sessionId, 'codex-1');
+
+    const stop = (input) => box.guppy(['stop-hook'], JSON.stringify(input)).stdout;
+    assert.equal(JSON.parse(stop({ session_id: 'codex-1', stop_hook_active: false })).decision, 'block');
+    assert.equal(stop({ session_id: 'codex-1', stop_hook_active: true }), '');
+    assert.equal(stop({ session_id: 'other', stop_hook_active: false }), '');
   });
 }

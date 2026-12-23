@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { asList, now, parseArgs, readJSON, readText, writeFileAtomic, writeJSON } from './lib/util.mjs';
-import { createRun, freshStages, guppyHome, loadRun, resolveRunDir, rewindTo, saveRun, withLog } from './lib/state.mjs';
+import { createRun, freshStages, guppyHome, loadRun, resolveRunDir, rewindTo, saveRun, withLog, hostSessionId } from './lib/state.mjs';
 import { DEFAULT_PLAYBOOK, PLAYBOOKS, findPlaybook, playbookOf, stageKeys, stageLabel } from './lib/playbooks.mjs';
 import { headSha, takeBaseline } from './lib/scope.mjs';
 import { advance, runChecks } from './lib/advance.mjs';
@@ -82,7 +82,7 @@ const commands = {
       cwd,
       playbook: playbook.key,
       target: flags.target === 'stack' ? 'stack' : 'project',
-      sessionId: process.env.CLAUDE_CODE_SESSION_ID,
+      sessionId: hostSessionId(),
       terminalId: process.env.HC_TERMINAL_ID,
       baseline: takeBaseline(cwd),
     });

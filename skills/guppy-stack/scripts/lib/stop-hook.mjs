@@ -4,7 +4,7 @@ import { activeRunDir, loadRun, saveRun, stageLabel, withLog } from './state.mjs
 /** The decision, separated from stdin and stdout so it can be tested. */
 export function decideStop(input, state) {
   if (!state || state.status !== 'running') return { block: false };
-  // Claude Code sets this when it is already continuing because of a Stop hook. Nudge once, never loop.
+  // Claude Code and Codex set this when they are already continuing because of a Stop hook. Nudge once, never loop.
   if (input.stop_hook_active) return { block: false, log: '정지 허용 — 이미 한 번 막았음' };
   return {
     block: true,

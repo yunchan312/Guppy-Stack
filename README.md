@@ -77,6 +77,19 @@ claude plugin install guppy-stack@guppy-stack
 
 설치하면 플러그인 사본이 `~/.claude/plugins/cache/`에 생긴다. 이 저장소를 고친 뒤에는 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `claude plugin marketplace update guppy-stack` 과 `claude plugin update guppy-stack@guppy-stack` 을 실행해야 반영된다. 버전이 같으면 갱신하지 않는다. 고치면서 시험할 때는 설치하지 않고 `claude --plugin-dir <이 폴더>` 로 띄우면 된다.
 
+### Codex
+
+같은 저장소를 Codex 플러그인으로도 설치한다.
+
+```sh
+codex plugin marketplace add /Users/goorm/Private/herdr-playground/guppy-stack
+codex plugin add guppy-stack@guppy-stack
+```
+
+- 부를 때는 `/guppy-stack` 대신 `$guppy-stack <시킬 일>` 을 쓴다.
+- Stop hook 은 Codex 에서 `/hooks` 로 한 번 검토하고 신뢰해야 작동한다. hook 이 바뀌면 다시 신뢰해야 한다.
+- 하위 에이전트는 Codex 에서 불러도 `config.json` 의 명령(기본값 `claude`)으로 뜬다.
+
 필요한 것: Node 20 이상, Herdr(`hc`), Claude Code. 화면 확인에는 ego lite.
 
 ## 쓰는 법

@@ -11,6 +11,10 @@ export { stageKeys, stageLabel };
 export const FAILS_BEFORE_PREMISE = 2;
 export const MAX_ATTEMPTS = 4;
 
+/** The host session that runs this command: Claude Code or Codex. The Stop hook receives the same id. */
+export const hostSessionId = () =>
+  process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_SESSION_ID || process.env.CODEX_THREAD_ID;
+
 export const guppyHome = () => process.env.GUPPY_HOME || path.join(os.homedir(), '.guppy');
 const runsDir = () => path.join(guppyHome(), 'runs');
 const activeFile = (sessionId) => path.join(guppyHome(), 'active', `${sessionId}.json`);
@@ -92,9 +96,9 @@ export function activeRunDir(sessionId) {
   return readJSON(activeFile(sessionId))?.dir ?? null;
 }
 
-/** --run wins, then GUPPY_RUN, then the run this Claude session started. */
+/** --run wins, then GUPPY_RUN, then the run this session started. */
 export function resolveRunDir(flagValue) {
-  const candidate = (typeof flagValue === 'string' && flagValue) || process.env.GUPPY_RUN || activeRunDir(process.env.CLAUDE_CODE_SESSION_ID);
+  const candidate = (typeof flagValue === 'string' && flagValue) || process.env.GUPPY_RUN || activeRunDir(hostSessionId());
   if (!candidate) throw new Error('실행을 찾지 못했습니다. 먼저 `guppy init --goal "…"` 을 실행하거나 --run <폴더> 를 주세요.');
   return path.isAbsolute(candidate) ? candidate : path.join(runsDir(), candidate);
 }
