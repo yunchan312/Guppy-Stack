@@ -15,7 +15,12 @@
 /** The section people read first. */
 export const SUMMARY = '요약';
 const DECISION = ['고른 안', '기각한 안', '되돌릴 조건'];
-const RETRO_TAIL = ['예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', 'BrainClone'];
+/** Where a retrospective lists what the knowledge base should take in. Runs without a knowledge base do not have it. */
+export const KNOWLEDGE = '지식베이스';
+const SESSION_KNOWLEDGE = '지식베이스에 넣을 것';
+/** What those sections were called before the knowledge base became a setting. */
+const LEGACY_HEADINGS = { [KNOWLEDGE]: 'BrainClone', [SESSION_KNOWLEDGE]: 'BrainClone 에 넣을 것' };
+const RETRO_TAIL = ['예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', KNOWLEDGE];
 const retro = (first) => ({ key: 'retro', label: '회고', gate: { type: 'sections', headings: [first, ...RETRO_TAIL], summary: true } });
 
 /** Shared by the flush playbook and by the session retrospective, which ends in a flush. */
@@ -123,11 +128,11 @@ export const PLAYBOOKS = {
 
   flush: {
     key: 'flush',
-    label: 'BrainClone Flush',
-    aliases: ['flush', '플러시', 'brainclone', 'brainclone flush', '브레인클론'],
-    when: 'report 들을 읽고 BrainClone 을 최신으로 맞춘다. 낡았거나 바뀐 것을 정리하고 새 정보를 넣는다.',
-    owns: '기록의 정확성. report 에 실제로 있는 것만, BrainClone 의 규칙대로 쓴다.',
-    defaultCwd: '~/BrainClone',
+    label: '지식베이스 Flush',
+    aliases: ['flush', '플러시', '지식베이스', '지식베이스 flush'],
+    when: 'report 들을 읽고 지식베이스를 최신으로 맞춘다. 낡았거나 바뀐 것을 정리하고 새 정보를 넣는다.',
+    owns: '기록의 정확성. report 에 실제로 있는 것만, 지식베이스의 규칙대로 쓴다.',
+    needsKnowledge: true,
     defaultScope: ['**'],
     allowCommit: true,
     stages: FLUSH_STAGES,
@@ -137,14 +142,14 @@ export const PLAYBOOKS = {
     key: 'session',
     label: '이 세션 회고',
     aliases: ['세션', '세션회고', '세션 회고', '이 세션 회고', 'session'],
-    when: '지금 대화 전체를 보고 guppy-stack 개선안과 BrainClone 에 넣을 것을 report 로 만든 뒤, 이어서 BrainClone Flush 를 한다.',
+    when: '지금 대화 전체를 보고 guppy-stack 개선안과 지식베이스에 넣을 것을 report 로 만든 뒤, 이어서 지식베이스 Flush 를 한다.',
     owns: '정직한 기록. 잘 안 된 것을 빼지 않는다.',
-    defaultCwd: '~/BrainClone',
+    needsKnowledge: true,
     defaultScope: ['**'],
     allowCommit: true,
     stages: [
       { key: 'review', label: '세션 훑기', gate: { type: 'sections', headings: ['한 일', '사용자가 바로잡은 것', '막히거나 되돌아간 곳'] } },
-      { key: 'session-report', label: '세션 report', gate: { type: 'sections', headings: ['세션이 남긴 guppy-stack 개선 제안', 'BrainClone 에 넣을 것'] } },
+      { key: 'session-report', label: '세션 report', gate: { type: 'sections', headings: ['세션이 남긴 guppy-stack 개선 제안', SESSION_KNOWLEDGE] } },
       ...FLUSH_STAGES,
     ],
   },
@@ -159,8 +164,21 @@ export function findPlaybook(name) {
   return Object.values(PLAYBOOKS).find((playbook) => [playbook.key, ...playbook.aliases].some((alias) => alias.toLowerCase().replace(/\s+/g, '') === wanted)) ?? null;
 }
 
-/** Runs started before playbooks existed are bug-fix runs. */
-export const playbookOf = (state) => PLAYBOOKS[state.playbook] ?? PLAYBOOKS[DEFAULT_PLAYBOOK];
+/**
+ * The playbook with the sections a run really has. `knowledge` says whether the run has a knowledge base:
+ * true keeps the sections as defined, false drops the retrospective's knowledge section, and undefined
+ * (a run from before this was a setting) keeps the names those sections had then.
+ * An unknown key is a bug-fix run: runs started before playbooks existed were all bug fixes.
+ */
+export function playbookFor(key, knowledge) {
+  const base = PLAYBOOKS[key] ?? PLAYBOOKS[DEFAULT_PLAYBOOK];
+  if (knowledge === true) return base;
+  const rewrite = knowledge === false ? (heading) => (heading === KNOWLEDGE ? [] : [heading]) : (heading) => [LEGACY_HEADINGS[heading] ?? heading];
+  const stages = base.stages.map((stage) => (stage.gate.headings ? { ...stage, gate: { ...stage.gate, headings: stage.gate.headings.flatMap(rewrite) } } : stage));
+  return { ...base, stages };
+}
+
+export const playbookOf = (state) => playbookFor(state.playbook, state.knowledge);
 
 /** Every `##` heading of a run's document, top to bottom: the summary, then what each stage has to fill in. */
 export const headingsOf = (playbook) => [SUMMARY, ...playbook.stages.flatMap((stage) => stage.gate.headings ?? [])];

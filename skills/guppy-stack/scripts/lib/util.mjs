@@ -65,6 +65,9 @@ export function sh(cmd, { cwd, timeoutMs = 600_000 } = {}) {
 
 export const tail = (text, lines = 40) => text.trimEnd().split('\n').slice(-lines).join('\n');
 
+/** Flags that never carry a value, so the text after them is a positional. */
+const VALUELESS_FLAGS = new Set(['human', 'all', 'replace', 'manual-repro', 'no-open']);
+
 /** `--key value` flags (repeatable) plus positionals. `--flag` with no value is true. */
 export function parseArgs(argv) {
   const flags = {};
@@ -77,7 +80,7 @@ export function parseArgs(argv) {
     }
     const key = arg.slice(2);
     const next = argv[i + 1];
-    const value = next === undefined || next.startsWith('--') ? true : next;
+    const value = VALUELESS_FLAGS.has(key) || next === undefined || next.startsWith('--') ? true : next;
     if (value !== true) i += 1;
     flags[key] = key in flags ? [].concat(flags[key], value) : value;
   }

@@ -13,7 +13,7 @@ Script the check when you can. A deterministic script that reruns the comparison
 Pick the check by surface:
 
 - **Server.** Run the tests and call the real endpoint.
-- **Screen.** Drive the real page with ego lite and look at it. Do not write new browser tests (Playwright, vitest browser) to prove a screen.
+- **Screen.** Drive the real page with the screen-check tool the run was given (`screenCheck` in the config) and look at it. Do not write new browser tests (Playwright, vitest browser) to prove a screen.
 - **Data.** Read the real documents with a read-only query.
 
 Report what you did not run. An unrun check stated plainly beats an implied pass.

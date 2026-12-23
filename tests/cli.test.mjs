@@ -11,6 +11,7 @@ import { PLAYBOOKS, headingsOf } from '../skills/guppy-stack/scripts/lib/playboo
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'skills/guppy-stack/scripts/guppy.mjs');
 const FIXTURE = path.join(ROOT, 'evals/toy-cart');
+const EXAMPLE_CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'skills/guppy-stack/config.example.json'), 'utf8'));
 const BUGGY = 'return amount - amount * percent;';
 const FIXED = 'return amount - (amount * percent) / 100;';
 
@@ -23,10 +24,20 @@ function sandbox(sessionId, sessionEnv = 'CLAUDE_CODE_SESSION_ID') {
   git(['init', '-q']);
   git(['add', '-A']);
   git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init']);
-  const env = { ...process.env, GUPPY_HOME: path.join(base, 'home'), GUPPY_NO_OPEN: '1', GUPPY_RUN: '' };
+  const env = { ...process.env, GUPPY_HOME: path.join(base, 'home'), CLAUDE_CONFIG_DIR: base, GUPPY_NO_OPEN: '1', GUPPY_RUN: '' };
   for (const key of ['CLAUDE_CODE_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_THREAD_ID']) delete env[key];
   env[sessionEnv] = sessionId;
-  delete env.HC_TERMINAL_ID;
+  // Runs start only inside Herdr: a stand-in `hc` that answers every call, and the id Herdr gives its terminals.
+  const bin = path.join(base, 'herdr');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'hc'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  env.PATH = `${bin}:${process.env.PATH}`;
+  env.HC_TERMINAL_ID = 't-test';
+  const setConfig = (change = {}) => {
+    fs.mkdirSync(env.GUPPY_HOME, { recursive: true });
+    fs.writeFileSync(path.join(env.GUPPY_HOME, 'config.json'), JSON.stringify({ ...EXAMPLE_CONFIG, knowledgeBase: { path: repo, rules: 'CLAUDE.md' }, ...change }));
+  };
+  setConfig();
   delete env.NODE_TEST_CONTEXT; // otherwise the sample project's own `node --test` reports through this runner and exits 0
   const guppy = (args, input) => {
     const result = spawnSync('node', [CLI, ...args], { cwd: repo, env, encoding: 'utf8', input });
@@ -40,7 +51,7 @@ function sandbox(sessionId, sessionEnv = 'CLAUDE_CODE_SESSION_ID') {
   };
   const discount = path.join(repo, 'src/discount.mjs');
   const setDiscount = (line) => fs.writeFileSync(discount, fs.readFileSync(discount, 'utf8').replace(/return amount - .*;/, line));
-  return { repo, guppy, git, setDiscount };
+  return { base, env, repo, guppy, git, setDiscount, setConfig };
 }
 
 function startRun(box, extra = []) {
@@ -107,7 +118,7 @@ test('a run goes from goal to retrospective and the report follows every stage',
   assert.equal(verified.json.stage, 'retro', JSON.stringify(verified.json));
   assert.equal(run.state().attempts[0].result, 'pass');
 
-  run.fill('## 요약\n- 쿠폰 할인율을 100으로 나누지 않아 합계가 0원이 됐고 고쳤다\n\n## 맞은 가설과 틀린 가설\nH1 채택, H2 기각\n\n## 예상과 어긋난 점\n없음\n\n## 다음에 구조로 고칠 것\n할인율 타입에 단위를 붙인다\n\n## guppy-stack 개선 제안\n없음. 단계와 통과 조건이 이 일에 맞았다\n\n## BrainClone\n기록할 트리거 없음\n');
+  run.fill('## 요약\n- 쿠폰 할인율을 100으로 나누지 않아 합계가 0원이 됐고 고쳤다\n\n## 맞은 가설과 틀린 가설\nH1 채택, H2 기각\n\n## 예상과 어긋난 점\n없음\n\n## 다음에 구조로 고칠 것\n할인율 타입에 단위를 붙인다\n\n## guppy-stack 개선 제안\n없음. 단계와 통과 조건이 이 일에 맞았다\n\n## 지식베이스\n기록할 트리거 없음\n');
   const done = box.guppy(['next']);
   assert.equal(done.json.status, 'completed');
 
@@ -193,6 +204,47 @@ test('the stop hook blocks only the session that owns an unfinished run', () => 
   assert.equal(hook({ session_id: 'session-hook', stop_hook_active: false }).stdout, '');
 });
 
+test('a human intervention is recorded with the flag before or after the text', () => {
+  const box = sandbox('session-note');
+  const run = startRun(box);
+  assert.equal(box.guppy(['note', '--human', '방향을 바꿈']).code, 0);
+  assert.equal(box.guppy(['note', '범위를 줄임', '--human']).code, 0);
+  assert.equal(run.state().humanInterventions, 2);
+  assert.deepEqual(run.state().log.slice(-2).map(({ text }) => text), ['사람 개입: 방향을 바꿈', '사람 개입: 범위를 줄임']);
+});
+
+test('the stop hook asks hc which children work, and blocks as before when hc fails or hangs', () => {
+  const box = sandbox('session-children');
+  const run = startRun(box);
+  const child = (name, address) => ({ name, role: 'investigator', address, startedMs: 1 });
+  run.write('state.json', JSON.stringify({ ...run.state(), children: [child('gs-x-inv1', 't8'), child('gs-x-inv2', 't9')] }));
+  const bin = path.join(box.base, 'bin');
+  const called = path.join(box.base, 'called');
+  fs.mkdirSync(bin);
+  box.env.PATH = `${bin}:${process.env.PATH}`;
+  const fakeHc = (body) => fs.writeFileSync(path.join(bin, 'hc'), `#!/bin/sh\ntouch "${called}"\n${body}\n`, { mode: 0o755 });
+  const terminals = [
+    { address: 't8', name: 'gs-x-inv1', state: 'live', status: 'working' },
+    { address: 't9', name: 'gs-x-inv2', state: 'live', status: 'idle' },
+    { address: 't7', name: 'not-ours', state: 'live', status: 'working' },
+  ];
+  const stop = (extra = {}) => box.guppy(['stop-hook'], JSON.stringify({ session_id: 'session-children', ...extra }));
+
+  fakeHc(`echo '${JSON.stringify({ terminals })}'`);
+  assert.equal(stop({ stop_hook_active: true }).stdout, '');
+  assert.equal(fs.existsSync(called), false, 'hc is asked only when the hook is about to block');
+  const { reason } = stop().json;
+  assert.match(reason, /hc wait gs-x-inv1/);
+  assert.doesNotMatch(reason, /inv2|not-ours/);
+
+  fakeHc('exit 1');
+  assert.match(stop().json.reason, /계속 진행해서/);
+  fakeHc('exec sleep 30');
+  const started = Date.now();
+  assert.match(stop().json.reason, /계속 진행해서/);
+  assert.ok(Date.now() - started < 8_000, 'the hook answers well inside its 10 second limit');
+});
+
 test('the stop hook fails open on bad input', () => {
   const box = sandbox('session-bad');
   const result = box.guppy(['stop-hook'], 'not json');
@@ -200,16 +252,76 @@ test('the stop hook fails open on bad input', () => {
   assert.equal(result.stdout, '');
 });
 
-test('spawn refuses outside a Herdr terminal and says what to do instead', () => {
-  const box = sandbox('session-spawn');
+test('a run starts only inside Herdr, and a child is started only there', () => {
+  const box = sandbox('session-herdr');
   startRun(box);
-  const result = box.guppy(['spawn', 'investigator', '--task', 'H1 확인']);
-  assert.equal(result.code, 1);
-  assert.match(result.stderr, /subagent/);
+  delete box.env.HC_TERMINAL_ID;
+  for (const args of [['init', '--goal', 'x'], ['spawn', 'investigator', '--task', 'H1 확인']]) {
+    const result = box.guppy(args);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /Herdr 가 있어야[\s\S]*HC_TERMINAL_ID/);
+  }
+  box.env.HC_TERMINAL_ID = 't-test';
+  box.env.PATH = '/usr/bin:/bin';
+  const node = process.execPath;
+  const noHc = spawnSync(node, [CLI, 'init', '--goal', 'x'], { cwd: box.repo, env: box.env, encoding: 'utf8' });
+  assert.equal(noHc.status, 1);
+  assert.match(noHc.stderr, /herdr-core 를 설치/);
+});
+
+test('a run needs a config file that decides every setting, and setup writes one', () => {
+  const box = sandbox('session-config');
+  const file = path.join(box.env.GUPPY_HOME, 'config.json');
+  fs.rmSync(file);
+  const missing = box.guppy(['init', '--goal', 'x']);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /설정 파일이 없습니다[\s\S]*guppy setup/);
+
+  const setup = box.guppy(['setup']).json;
+  assert.deepEqual([setup.config, setup.created, setup.problems, setup.herdr], [file, true, [], 'ok']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), EXAMPLE_CONFIG);
+  assert.equal(box.guppy(['init', '--goal', 'x']).code, 0, 'the example config is enough to start');
+
+  fs.writeFileSync(file, JSON.stringify({ roles: { ...EXAMPLE_CONFIG.roles, fixer: { argv: [] } }, knowledgeBase: { path: '~/notes' } }));
+  const again = box.guppy(['setup']).json;
+  assert.equal(again.created, false, 'setup never overwrites a config');
+  assert.deepEqual(again.problems.map((problem) => problem.match(/`([^`]+)`/)[1]), ['roles.fixer.argv', 'knowledgeBase.rules', 'screenCheck']);
+  assert.match(box.guppy(['init', '--goal', 'x']).stderr, /screenCheck[\s\S]*null/);
+});
+
+test('without a knowledge base the retrospective has no section for it and the playbooks that write to one are gone', () => {
+  const box = sandbox('session-no-knowledge');
+  box.setConfig({ knowledgeBase: null });
+  const run = startRun(box, ['--playbook', '조사']);
+  assert.equal(run.init.knowledgeBase, null);
+  assert.equal(splitSections(run.doc()).sections.some(({ heading }) => heading === '지식베이스'), false);
+  assert.deepEqual(box.guppy(['playbooks']).json.map(({ key }) => key), ['fix', 'investigate', 'verify', 'improve', 'make', 'refactor']);
+  for (const args of [['init', '--goal', 'x', '--playbook', 'flush'], ['switch', '--to', 'session', '--reason', 'x']]) {
+    assert.match(box.guppy(args).stderr, /지식베이스가 있어야/);
+  }
+});
+
+test('init tells the orchestrator where the knowledge base is and what looks at a screen', () => {
+  const box = sandbox('session-settings');
+  box.setConfig({ knowledgeBase: { path: box.repo, rules: 'RULES.md', styleDocs: 'dev' }, screenCheck: { tool: 'ego lite', skill: 'ego-browser' } });
+  const { init } = startRun(box, ['--playbook', 'flush']);
+  assert.equal(init.cwd, box.repo, 'a flush works in the knowledge base');
+  assert.deepEqual(init.knowledgeBase, { path: box.repo, rules: path.join(box.repo, 'RULES.md'), styleDocs: path.join(box.repo, 'dev') });
+  assert.deepEqual(init.screenCheck, { tool: 'ego lite', skill: 'ego-browser' });
+});
+
+test('a run from before the knowledge base was a setting keeps the section names it was written with', () => {
+  const box = sandbox('session-legacy');
+  const run = startRun(box, ['--playbook', '조사']);
+  const { knowledge, ...legacy } = run.state();
+  assert.equal(knowledge, true);
+  run.write('state.json', JSON.stringify(legacy));
+  box.guppy(['switch', '--to', 'make', '--reason', 'x']);
+  assert.equal(splitSections(run.doc()).sections.at(-1).heading, 'BrainClone');
 });
 
 const sections = (headings) => headings.map((heading) => `## ${heading}\n내용\n`).join('\n');
-const RETRO = sections(['요약', '맞은 판단과 틀린 판단', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', 'BrainClone']);
+const RETRO = sections(['요약', '맞은 판단과 틀린 판단', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', '지식베이스']);
 
 test('the investigation playbook ends in a conclusion and refuses a changed work folder', () => {
   const box = sandbox('session-investigate');
@@ -231,7 +343,7 @@ test('the investigation playbook ends in a conclusion and refuses a changed work
   assert.match(touched.json.problems.join(' '), /읽기만 하는 실행/);
   box.setDiscount(BUGGY);
   assert.equal(box.guppy(['next']).json.stage, 'retro');
-  run.fill(sections(['맞은 가설과 틀린 가설', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', 'BrainClone']));
+  run.fill(sections(['맞은 가설과 틀린 가설', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', '지식베이스']));
   assert.equal(box.guppy(['next']).json.status, 'completed');
   assert.match(run.report(), /조사만/);
 });
@@ -310,9 +422,9 @@ test('the session retrospective writes its report and then runs the flush stages
   run.fill(sections(['한 일', '사용자가 바로잡은 것', '막히거나 되돌아간 곳']));
   assert.equal(box.guppy(['next']).json.stage, 'session-report');
   assert.match(box.guppy(['next']).json.problems.join(' '), /세션이 남긴 guppy-stack 개선 제안/);
-  run.fill(sections(['세션이 남긴 guppy-stack 개선 제안', 'BrainClone 에 넣을 것']));
+  run.fill(sections(['세션이 남긴 guppy-stack 개선 제안', '지식베이스에 넣을 것']));
   assert.equal(box.guppy(['next']).json.stage, 'collect');
-  assert.match(run.report(), /BrainClone 에 넣을 것/);
+  assert.match(run.report(), /지식베이스에 넣을 것/);
 });
 
 test('the playbook can be switched only before the first stage closes', () => {
@@ -361,7 +473,7 @@ test('every run is written to the wiki as a page, an index line, and gathered pr
   box.guppy(['next']);
   first.fill('## 요약\n- src/discount.mjs:2 가 percent 를 그대로 곱한다\n- 나누는 코드는 없다\n\n## 결론\n그대로 곱한다\n\n## 근거\nsrc/discount.mjs:2\n\n## 확인하지 못한 것\n없음\n');
   box.guppy(['next']);
-  first.fill('## 맞은 가설과 틀린 가설\nH1\n\n## 예상과 어긋난 점\n없음\n\n## 다음에 구조로 고칠 것\n없음\n\n## guppy-stack 개선 제안\n- 조사에서 범위를 묻지 않게 한다\n\n## BrainClone\n없음\n');
+  first.fill('## 맞은 가설과 틀린 가설\nH1\n\n## 예상과 어긋난 점\n없음\n\n## 다음에 구조로 고칠 것\n없음\n\n## guppy-stack 개선 제안\n- 조사에서 범위를 묻지 않게 한다\n\n## 지식베이스\n없음\n');
   assert.equal(box.guppy(['next']).json.status, 'completed');
 
   const page = wiki(`runs/${first.state().id}.md`);
@@ -394,7 +506,7 @@ test('the improvement playbook reads what earlier runs left and its decisions ar
   box.guppy(['next']);
   earlier.fill(sections(['요약', '결론', '근거', '확인하지 못한 것']));
   box.guppy(['next']);
-  earlier.fill('## 맞은 가설과 틀린 가설\nH1\n\n## 예상과 어긋난 점\n없음\n\n## 다음에 구조로 고칠 것\n- 할인율 타입을 Percent 로 만든다\n\n## guppy-stack 개선 제안\n- 조사 단계 문구를 줄인다\n\n## BrainClone\n없음\n');
+  earlier.fill('## 맞은 가설과 틀린 가설\nH1\n\n## 예상과 어긋난 점\n없음\n\n## 다음에 구조로 고칠 것\n- 할인율 타입을 Percent 로 만든다\n\n## guppy-stack 개선 제안\n- 조사 단계 문구를 줄인다\n\n## 지식베이스\n없음\n');
   assert.equal(box.guppy(['next']).json.status, 'completed');
 
   const run = startRun(box, ['--playbook', '개선']);
@@ -418,12 +530,25 @@ test('the improvement playbook reads what earlier runs left and its decisions ar
   assert.match(fs.readFileSync(stack.json.material, 'utf8'), /조사 단계 문구를 줄인다/);
 });
 
+test('init reports whether Claude Code trusts the folder and starts either way', () => {
+  const box = sandbox('session-trust');
+  const config = path.join(box.base, '.claude.json');
+  const init = () => startRun(box).init;
+  assert.equal(init().trusted, null);
+  fs.writeFileSync(config, JSON.stringify({ secret: 'do-not-print', projects: {} }));
+  assert.equal(init().trusted, false);
+  fs.writeFileSync(config, '{"secret":"do-not-print", broken');
+  const broken = box.guppy(['init', '--goal', 'x']);
+  assert.equal(broken.json.trusted, null);
+  assert.doesNotMatch(broken.stdout + broken.stderr, /do-not-print/);
+});
+
 test('init lays out run.md with the headings of the playbook, the summary first', () => {
   const box = sandbox('session-skeleton');
   const run = startRun(box, ['--playbook', '조사']);
   assert.equal(run.init.doc, path.join(run.dir, 'run.md'));
   const headings = () => splitSections(run.doc()).sections.map(({ heading }) => heading);
-  assert.deepEqual(headings(), ['요약', '결론', '근거', '확인하지 못한 것', '맞은 가설과 틀린 가설', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', 'BrainClone']);
+  assert.deepEqual(headings(), ['요약', '결론', '근거', '확인하지 못한 것', '맞은 가설과 틀린 가설', '예상과 어긋난 점', '다음에 구조로 고칠 것', 'guppy-stack 개선 제안', '지식베이스']);
 
   run.fill('## 요약\n이미 쓴 것\n');
   box.guppy(['switch', '--to', 'make', '--reason', '만드는 일이다']);
@@ -501,6 +626,254 @@ test('a proposal from a session report is gathered next to those from retrospect
   const text = fs.readFileSync(path.join(path.dirname(path.dirname(run.dir)), 'wiki', 'proposals.md'), 'utf8');
   assert.match(text, /세션에서 나온 제안/);
   assert.match(text, /회고에서 나온 제안/);
+});
+
+/** A making run whose build stage is closed and whose verifier has not spoken yet. */
+function throughBuild(box, { scope = 'src/**', args = [], check = 'grep -q "/ 100;" src/discount.mjs' } = {}) {
+  const run = startRun(box, ['--playbook', 'make', ...args]);
+  box.guppy(['brief', '--symptom', '할인 계산을 고친다', '--scope', scope, '--done', '10% 쿠폰이 10%만 깎는다']);
+  box.guppy(['check', 'add', '--name', 'fixed', '--kind', 'repro', '--cmd', check]);
+  assert.equal(box.guppy(['next']).json.stage, 'design');
+  run.fill(sections(['고른 안', '기각한 안', '되돌릴 조건', '바꾼 것']));
+  assert.equal(box.guppy(['next']).json.stage, 'build');
+  box.setDiscount(FIXED);
+  assert.equal(box.guppy(['next']).json.stage, 'verify');
+  return run;
+}
+const commitAll = (box) => {
+  box.git(['add', '-A']);
+  box.git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'human']);
+};
+const srcFile = (box, name) => path.join(box.repo, 'src', name);
+
+test('a verdict does not count when a file in the scope changed after the build closed', () => {
+  const box = sandbox('session-stale-verify');
+  const run = throughBuild(box);
+  run.write('verify.md', 'VERDICT: PASS\n');
+
+  box.setDiscount(`${FIXED} // later`);
+  fs.writeFileSync(srcFile(box, 'late.mjs'), 'export {};\n');
+  const stale = box.guppy(['next']);
+  assert.equal(stale.code, 1);
+  assert.equal(stale.json.stage, 'verify');
+  assert.match(stale.json.problems.join(' '), /src\/discount\.mjs, src\/late\.mjs.*back --to build/);
+  assert.equal(run.state().attempts.length, 0, 'a stale verdict is not a failed attempt');
+
+  fs.rmSync(srcFile(box, 'late.mjs'));
+  box.guppy(['back', '--to', 'build', '--reason', '검증 중 고침']);
+  assert.equal(box.guppy(['next']).json.stage, 'verify');
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro', 'closing the build again makes the new content the one to verify');
+});
+
+test('files that were already changed before the run are not taken for later changes', () => {
+  const box = sandbox('session-predirty');
+  fs.writeFileSync(srcFile(box, 'mine.mjs'), 'export {};\n');
+  const run = throughBuild(box);
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+});
+
+test('the retrospective does not close on code nobody verified, but a commit of the verified code is fine', () => {
+  const box = sandbox('session-stale-retro');
+  fs.writeFileSync(srcFile(box, '메모.mjs'), 'export {};\n');
+  const run = throughBuild(box, { scope: '**' });
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+  run.fill(RETRO);
+
+  const cart = fs.readFileSync(srcFile(box, 'cart.mjs'), 'utf8');
+  fs.writeFileSync(srcFile(box, 'cart.mjs'), `${cart}// later\n`);
+  const edited = box.guppy(['next']);
+  assert.equal(edited.code, 1);
+  assert.match(edited.json.problems.join(' '), /src\/cart\.mjs.*back --to build/);
+  commitAll(box);
+  assert.match(box.guppy(['next']).json.problems.join(' '), /src\/cart\.mjs/, 'committing the later change does not hide it');
+
+  fs.writeFileSync(srcFile(box, 'cart.mjs'), cart);
+  commitAll(box);
+  const done = box.guppy(['next']);
+  assert.equal(done.json.status, 'completed', JSON.stringify(done.json));
+});
+
+test('a commit of unverified code has to be verified, and the build can close again without new edits', () => {
+  const box = sandbox('session-accept-head');
+  const run = throughBuild(box);
+  run.write('verify.md', 'VERDICT: PASS\n');
+  fs.appendFileSync(srcFile(box, 'cart.mjs'), '// later\n');
+  commitAll(box);
+  box.guppy(['accept-head']);
+  assert.match(box.guppy(['next']).json.problems.join(' '), /src\/cart\.mjs/, 'accepting the commit does not verify it');
+
+  box.guppy(['back', '--to', 'build', '--reason', '사람이 고쳐 커밋함']);
+  const closed = box.guppy(['next']);
+  assert.equal(closed.json.stage, 'verify', JSON.stringify(closed.json));
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+});
+
+test('a commit accepted before the build ever closed does not stand in for a change', () => {
+  const box = sandbox('session-accept-early');
+  const run = startRun(box, ['--playbook', 'make']);
+  box.guppy(['brief', '--symptom', '할인 계산을 고친다', '--scope', 'src/**', '--done', '10% 쿠폰이 10%만 깎는다']);
+  assert.equal(box.guppy(['next']).json.stage, 'design');
+  fs.appendFileSync(srcFile(box, 'cart.mjs'), '// unrelated\n');
+  commitAll(box);
+  box.guppy(['accept-head']);
+  run.fill(sections(['고른 안', '기각한 안', '되돌릴 조건', '바꾼 것']));
+  assert.equal(box.guppy(['next']).json.stage, 'build');
+  const empty = box.guppy(['next']);
+  assert.equal(empty.json.stage, 'build');
+  assert.match(empty.json.problems.join(' '), /바뀐 파일이 없습니다/);
+});
+
+test('moving a file out of the scope is a later change even when it is committed', () => {
+  const box = sandbox('session-moved');
+  const run = throughBuild(box);
+  const move = (from, to) => {
+    box.git(['mv', from, to]);
+    commitAll(box);
+  };
+  run.write('verify.md', 'VERDICT: PASS\n');
+  move('src/cart.mjs', 'moved.mjs');
+  box.guppy(['accept-head']);
+  const atVerify = box.guppy(['next']);
+  assert.equal(atVerify.json.stage, 'verify');
+  assert.match(atVerify.json.problems.join(' '), /구현을 닫은 뒤.*src\/cart\.mjs/);
+
+  move('moved.mjs', 'src/cart.mjs');
+  box.guppy(['accept-head']);
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+  run.fill(RETRO);
+  move('src/cart.mjs', 'moved.mjs');
+  const atRetro = box.guppy(['next']);
+  assert.equal(atRetro.json.status, 'running');
+  assert.match(atRetro.json.problems.join(' '), /구현을 닫은 뒤.*src\/cart\.mjs/);
+});
+
+test('a file added by the first commit of a repository is a later change', () => {
+  const box = sandbox('session-unborn');
+  fs.rmSync(path.join(box.repo, '.git'), { recursive: true });
+  box.git(['init', '-q']);
+  const run = throughBuild(box, { scope: '**' });
+  assert.equal(run.state().builtHead, null);
+  run.write('verify.md', 'VERDICT: PASS\n');
+  fs.writeFileSync(srcFile(box, 'late.mjs'), 'export {};\n');
+  commitAll(box);
+  box.guppy(['accept-head']);
+  const late = box.guppy(['next']);
+  assert.equal(late.json.stage, 'verify');
+  assert.match(late.json.problems.join(' '), /구현을 닫은 뒤 파일이 바뀌었습니다: src\/late\.mjs\./, 'only the new file, not the committed ones that stayed the same');
+
+  fs.rmSync(srcFile(box, 'late.mjs'));
+  commitAll(box);
+  box.guppy(['accept-head']);
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+});
+
+test('a check that rewrites a file in the scope does not hold up the retrospective', () => {
+  const box = sandbox('session-check-writes');
+  const run = throughBuild(box, { check: 'echo run >> src/out.log; grep -q "/ 100;" src/discount.mjs' });
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+  run.fill(RETRO);
+  fs.appendFileSync(srcFile(box, 'out.log'), 'by hand\n');
+  assert.match(box.guppy(['next']).json.problems.join(' '), /src\/out\.log.*\.gitignore/, 'later changes still count, and the way out is named');
+  fs.writeFileSync(srcFile(box, 'out.log'), 'run\nrun\n');
+  assert.equal(box.guppy(['next']).json.status, 'completed');
+});
+
+test('later changes are seen when the run works in a folder below the repository root', () => {
+  const box = sandbox('session-subfolder');
+  const run = throughBuild(box, { args: ['--cwd', path.join(box.repo, 'src')], check: 'grep -q "/ 100;" discount.mjs' });
+  run.write('verify.md', 'VERDICT: PASS\n');
+  box.setDiscount(`${FIXED} // later`);
+  assert.match(box.guppy(['next']).json.problems.join(' '), /구현을 닫은 뒤.*src\/discount\.mjs/);
+});
+
+test('going back sets the verdict aside so that it cannot pass twice, and never deletes one', () => {
+  const box = sandbox('session-back');
+  const run = throughBuild(box);
+  const verdicts = () => fs.readdirSync(run.dir).filter((name) => name.startsWith('verify')).sort();
+
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+  box.guppy(['back', '--to', 'verify', '--reason', '다시 확인']);
+  assert.deepEqual(verdicts(), ['verify.attempt-1.md'], 'the verdict of attempt 1 keeps its number');
+  assert.equal(box.guppy(['next']).code, 1);
+  assert.equal(run.state().stage, 'verify');
+
+  for (const note of ['첫째', '둘째']) {
+    run.write('verify.md', `${note}\n\nVERDICT: PASS\n`);
+    box.guppy(['back', '--to', 'build', '--reason', '판정 전에 고침']);
+    assert.equal(box.guppy(['next']).json.stage, 'verify');
+  }
+  assert.equal(verdicts().length, 3, 'verdicts that were never judged are kept under names of their own');
+  assert.equal(verdicts().includes('verify.md'), false);
+  assert.equal(verdicts().includes('verify.attempt-2.md'), false);
+});
+
+test('a BLOCKED verdict is neither a pass nor a failed attempt', () => {
+  const box = sandbox('session-blocked');
+  const run = throughBuild(box);
+  run.write('verify.md', '로그인이 풀렸다.\n\nVERDICT: BLOCKED\n');
+  const blocked = box.guppy(['next']);
+  assert.equal(blocked.code, 1);
+  assert.equal(blocked.json.stage, 'verify');
+  assert.match(blocked.json.problems.join(' '), /BLOCKED.*verify\.unjudged-1\.md.*pause/);
+  assert.equal(run.state().attempts.length, 0);
+  assert.equal(fs.existsSync(path.join(run.dir, 'verify.md')), false, 'the next verifier is waited for by this file');
+  assert.match(fs.readFileSync(path.join(run.dir, 'verify.unjudged-1.md'), 'utf8'), /로그인이 풀렸다/);
+  run.write('verify.md', '아직 막혀 있다.\n\nVERDICT: BLOCKED\n');
+  assert.match(box.guppy(['next']).json.problems.join(' '), /verify\.unjudged-2\.md/);
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+});
+
+test('reopening the design is not held up by what the last build left', () => {
+  const box = sandbox('session-redesign');
+  throughBuild(box);
+  box.guppy(['back', '--to', 'design', '--reason', '설계가 틀림']);
+  box.setDiscount(`${FIXED} // redesign`);
+  assert.equal(box.guppy(['next']).json.stage, 'build');
+});
+
+test('runs without a snapshot of the build are not compared', () => {
+  const finish = (box, run) => {
+    run.write('verify.md', 'VERDICT: PASS\n');
+    assert.equal(box.guppy(['next']).json.stage, 'retro');
+    run.fill(RETRO);
+    assert.equal(box.guppy(['next']).json.status, 'completed');
+  };
+
+  const old = sandbox('session-old');
+  const oldRun = throughBuild(old);
+  const { built, ...before } = oldRun.state();
+  assert.deepEqual(Object.keys(built), ['src/discount.mjs']);
+  oldRun.write('state.json', JSON.stringify(before));
+  old.setDiscount(`${FIXED} // later`);
+  finish(old, oldRun);
+
+  const plain = sandbox('session-nogit');
+  fs.rmSync(path.join(plain.repo, '.git'), { recursive: true });
+  const plainRun = throughBuild(plain);
+  plain.setDiscount(`${FIXED} // later`);
+  finish(plain, plainRun);
+});
+
+test('a flush is not held up by another session writing to the same folder', () => {
+  const box = sandbox('session-flush-shared');
+  const run = startRun(box, ['--playbook', 'flush', '--cwd', box.repo]);
+  run.fill(PLAYBOOKS.flush.stages.map(({ gate }) => sections(gate.headings ?? [])).join('\n') + sections(['요약']));
+  box.guppy(['next']);
+  box.guppy(['next']);
+  fs.writeFileSync(path.join(box.repo, 'note.md'), '새 기록\n');
+  assert.equal(box.guppy(['next']).json.stage, 'verify');
+  fs.writeFileSync(path.join(box.repo, 'other.md'), '다른 세션\n');
+  run.write('verify.md', 'VERDICT: PASS\n');
+  assert.equal(box.guppy(['next']).json.stage, 'retro');
+  fs.writeFileSync(path.join(box.repo, 'note.md'), '다른 세션이 고침\n');
+  assert.equal(box.guppy(['next']).json.status, 'completed');
 });
 
 for (const playbook of Object.values(PLAYBOOKS)) {

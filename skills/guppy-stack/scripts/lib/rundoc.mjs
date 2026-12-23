@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { joinSections, splitSections } from './md.mjs';
 import { VERDICT_RE, sectionBody } from './gates.mjs';
-import { PLAYBOOKS, SUMMARY, headingsOf, playbookOf } from './playbooks.mjs';
+import { PLAYBOOKS, SUMMARY, headingsOf, playbookFor, playbookOf } from './playbooks.mjs';
 import { readText } from './util.mjs';
 
 /**
@@ -11,10 +11,10 @@ import { readText } from './util.mjs';
  */
 export const runDocPath = (dir) => path.join(dir, 'run.md');
 
-/** The headings of a playbook in order. Whatever `existing` already says is kept under the same heading, or at the end. */
-export function skeleton(playbookKey, existing = '') {
+/** The headings of a playbook (as `playbookFor` gives it) in order. Whatever `existing` already says is kept under the same heading, or at the end. */
+export function skeleton(playbook, existing = '') {
   const { preamble, sections } = splitSections(existing);
-  const headings = headingsOf(PLAYBOOKS[playbookKey]).map((heading) => ({ heading, body: '' }));
+  const headings = headingsOf(playbook).map((heading) => ({ heading, body: '' }));
   return joinSections({ preamble, sections: merge([...headings, ...sections.filter((section) => section.body)]) });
 }
 
@@ -38,7 +38,8 @@ const LEGACY_NOTES = [
   ['proposals', () => '제안'],
   ['retro', () => '예상과 어긋난 점'],
 ];
-const KNOWN_HEADINGS = new Set(Object.values(PLAYBOOKS).flatMap(headingsOf).filter((heading) => heading !== SUMMARY));
+/** Only runs from before `run.md` are read this way, so the headings are the ones of that time. */
+const KNOWN_HEADINGS = new Set(Object.keys(PLAYBOOKS).flatMap((key) => headingsOf(playbookFor(key, undefined))).filter((heading) => heading !== SUMMARY));
 /** This heading used to appear in both the session report and the retrospective. */
 const LEGACY_RENAMES = { 'session-report': { 'guppy-stack 개선 제안': '세션이 남긴 guppy-stack 개선 제안' } };
 

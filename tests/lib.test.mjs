@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedSince, inScope, outOfScope } from '../skills/guppy-stack/scripts/lib/scope.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { changedAfterBuild, changedSince, inScope, outOfScope, takeBuilt } from '../skills/guppy-stack/scripts/lib/scope.mjs';
 import { escapeHtml, renderMarkdown } from '../skills/guppy-stack/scripts/lib/md.mjs';
 import { duration, renderReport } from '../skills/guppy-stack/scripts/lib/render.mjs';
 import { decideStop } from '../skills/guppy-stack/scripts/lib/stop-hook.mjs';
@@ -10,6 +14,7 @@ import { PLAYBOOKS, findPlaybook } from '../skills/guppy-stack/scripts/lib/playb
 const STAGE_KEYS = PLAYBOOKS.fix.stages.map((stage) => stage.key);
 import { keywordsOf } from '../skills/guppy-stack/scripts/lib/keywords.mjs';
 import { parseArgs } from '../skills/guppy-stack/scripts/lib/util.mjs';
+import { folderTrust } from '../skills/guppy-stack/scripts/lib/trust.mjs';
 
 test('scope globs: ** crosses folders, * stays in one, a trailing slash covers the folder', () => {
   assert.equal(inScope('src/a/b/c.ts', ['src/**']), true);
@@ -122,6 +127,20 @@ test('the stop hook blocks a running run once and never loops', () => {
   assert.equal(decideStop({ stop_hook_active: true }, state).block, false);
 });
 
+test('the stop hook names the children that are still working and says how to wait for them', () => {
+  const state = runState();
+  const one = decideStop({}, state, ['gs-1-inv1']).reason;
+  assert.match(one, /gs-1-inv1/);
+  assert.match(one, /`hc wait gs-1-inv1`/);
+  assert.doesNotMatch(one, /계속 진행해서/);
+  assert.match(one, /halt[\s\S]*pause/);
+  const two = decideStop({}, state, ['gs-1-inv1', 'gs-1-inv2']).reason;
+  assert.match(two, /gs-1-inv1, gs-1-inv2/);
+  assert.match(two, /`hc wait --children all`/);
+  assert.match(decideStop({}, state, []).reason, /계속 진행해서/);
+  assert.equal(decideStop({ stop_hook_active: true }, state, ['gs-1-inv1']).block, false);
+});
+
 test('the stop hook lets finished, halted, paused, and unrelated sessions stop', () => {
   for (const status of ['completed', 'halted', 'paused']) assert.equal(decideStop({}, runState({ status })).block, false);
   assert.equal(decideStop({}, null).block, false);
@@ -153,6 +172,42 @@ test('parseArgs keeps repeated flags as a list and bare flags as true', () => {
   assert.deepEqual(flags.scope, ['a', 'b']);
   assert.equal(flags.human, true);
   assert.equal(flags.name, 'x');
+});
+
+test('parseArgs never takes the text after a flag that has no value', () => {
+  for (const flag of ['human', 'all', 'replace', 'manual-repro', 'no-open']) {
+    const { flags, positional } = parseArgs([`--${flag}`, '글 하나', '--name', 'x']);
+    assert.equal(flags[flag], true, flag);
+    assert.deepEqual(positional, ['글 하나'], flag);
+    assert.equal(flags.name, 'x');
+  }
+});
+
+test('folder trust comes from the folder or any folder above it, and is null when it cannot be known', (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'guppy-trust-')));
+  const cwd = path.join(base, 'work', 'repo');
+  fs.mkdirSync(cwd, { recursive: true });
+  const before = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = base;
+  t.after(() => (before === undefined ? delete process.env.CLAUDE_CONFIG_DIR : (process.env.CLAUDE_CONFIG_DIR = before)));
+  const claude = { fixer: { argv: ['claude', '--model', 'opus'] } };
+  const withFile = (text) => {
+    fs.writeFileSync(path.join(base, '.claude.json'), text);
+    return folderTrust(cwd, () => claude);
+  };
+  const withProjects = (projects) => withFile(JSON.stringify({ projects }));
+  const yes = { hasTrustDialogAccepted: true };
+
+  assert.equal(folderTrust(cwd, () => claude), null, 'no file');
+  assert.equal(withProjects({}), false);
+  assert.equal(withProjects({ [cwd]: { hasTrustDialogAccepted: false }, [`${cwd}2`]: yes, [path.join(cwd, 'sub')]: yes }), false);
+  assert.equal(withProjects({ [cwd]: yes }), true);
+  assert.equal(withProjects({ [cwd]: { hasTrustDialogAccepted: false }, [path.dirname(cwd)]: yes }), true);
+  for (const text of ['{broken', 'null', '{}', '{"projects":[]}', '{"projects":"x"}']) assert.equal(withFile(text), null, text);
+
+  withProjects({ [cwd]: yes });
+  assert.equal(folderTrust(cwd, () => ({ fixer: { argv: ['codex'] } })), null, 'no role runs Claude Code');
+  assert.equal(folderTrust(cwd, () => { throw new Error('broken config'); }), null);
 });
 
 const openZones = (html) => [...html.matchAll(/<details class="zone" id="([\w-]+)" open>/g)].map((match) => match[1]);
@@ -187,4 +242,19 @@ test('the improvement playbook is called 개선제안 and still answers to its o
 test('keywords are file names first, then words without particles, at most twelve', () => {
   assert.deepEqual(keywordsOf('쿠폰을 쓰면 쿠폰이 0원 src/discount.mjs:3 PASS/FAIL'), ['discount.mjs', '쿠폰', '쓰면', '0원', 'PASS', 'FAIL']);
   assert.equal(keywordsOf(Array.from({ length: 20 }, (_, i) => `낱말${i}`).join(' ')).length, 12);
+});
+
+test('the first commit is compared from the repository root when the run works below it', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'guppy-scope-'));
+  const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo });
+  const cwd = path.join(repo, 'src');
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(cwd, 'a.txt'), 'a');
+  git('init', '-q');
+  const state = { cwd, brief: { scope: ['src/**'] }, ...takeBuilt(cwd) };
+  assert.deepEqual(changedAfterBuild(state), [], 'still no commit');
+  fs.writeFileSync(path.join(cwd, 'b.txt'), 'b');
+  git('add', '-A');
+  git('commit', '-qm', 'first');
+  assert.deepEqual(changedAfterBuild(state), ['src/b.txt']);
 });

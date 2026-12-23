@@ -153,3 +153,8 @@ test('no playbook uses the same heading twice, and every one starts with the sum
     assert.equal(playbook.stages.at(-1).gate.summary, true, playbook.key);
   }
 });
+
+test('BLOCKED is a verdict only in verify.md, not in a run document', () => {
+  assert.match(gates.verifyPreconditions(baseState(), { verify: 'VERDICT: BLOCKED\n', git: noGit })[0], /BLOCKED/);
+  assert.equal(gates.gateVerdict('## 판정\nVERDICT: BLOCKED\n').length, 1);
+});

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { now, readJSON, writeFileAtomic, writeJSON, slugify } from './util.mjs';
 import { runDocPath, skeleton } from './rundoc.mjs';
-import { DEFAULT_PLAYBOOK, PLAYBOOKS, stageKeys, stageLabel } from './playbooks.mjs';
+import { DEFAULT_PLAYBOOK, PLAYBOOKS, playbookFor, stageKeys, stageLabel } from './playbooks.mjs';
 
 export { stageKeys, stageLabel };
 
@@ -40,7 +40,7 @@ export function freshStages(playbookKey, ms) {
   return Object.fromEntries(keys.map((key, index) => [key, index === 0 ? { status: 'active', startedMs: ms } : { status: 'pending' }]));
 }
 
-export function createRun({ goal, cwd, playbook = DEFAULT_PLAYBOOK, target = 'project', sessionId, terminalId, baseline }) {
+export function createRun({ goal, cwd, playbook = DEFAULT_PLAYBOOK, target = 'project', knowledge = false, sessionId, terminalId, baseline }) {
   const ms = now();
   const id = freeRunId(runId(goal, ms));
   const dir = path.join(runsDir(), id);
@@ -51,6 +51,8 @@ export function createRun({ goal, cwd, playbook = DEFAULT_PLAYBOOK, target = 'pr
     playbook,
     // What an improvement run looks at: the project in `cwd`, or guppy-stack itself.
     target,
+    // Whether the user has a knowledge base. Decides which sections the retrospective has (playbooks.mjs `playbookFor`).
+    knowledge,
     cwd,
     sessionId: sessionId ?? null,
     terminalId: terminalId ?? null,
@@ -69,12 +71,15 @@ export function createRun({ goal, cwd, playbook = DEFAULT_PLAYBOOK, target = 'pr
     premiseHash: '',
     lastPremiseMs: 0,
     baseline,
+    // What the verifier judges, taken when the build stage closes and again on PASS (scope.mjs `takeBuilt`). Null when not compared.
+    built: null,
+    builtHead: null,
     children: [],
     humanInterventions: 0,
     log: [{ ms, text: `실행 시작 — ${PLAYBOOKS[playbook].label}` }],
   };
   writeJSON(stateFile(dir), state);
-  writeFileAtomic(runDocPath(dir), skeleton(playbook));
+  writeFileAtomic(runDocPath(dir), skeleton(playbookFor(playbook, knowledge)));
   if (sessionId) writeJSON(activeFile(sessionId), { dir });
   return { dir, state };
 }

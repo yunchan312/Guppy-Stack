@@ -10,15 +10,16 @@ function parse(result) {
   }
 }
 
-/** Children can only be started from inside a Herdr terminal. */
-export function hcAvailable() {
-  if (!process.env.HC_TERMINAL_ID) return false;
-  return run(['--version'], 10_000).status === 0;
+/** Why this session cannot start children, or null when it can. Children are Herdr terminals, started from inside one. */
+export function herdrProblem() {
+  if (run(['--version'], 10_000).status !== 0) return '`hc` 를 실행하지 못했습니다. herdr-core 를 설치하세요.';
+  if (!process.env.HC_TERMINAL_ID) return 'Herdr 터미널 안이 아닙니다(`HC_TERMINAL_ID` 없음). Herdr 에서 연 터미널의 세션에서 다시 실행하세요.';
+  return null;
 }
 
 /** Every terminal hc knows, finished ones included. Empty when hc cannot be reached. */
-export function listTerminals() {
-  const result = run(['ls', '--all', '--json'], 15_000);
+export function listTerminals(timeoutMs = 15_000) {
+  const result = run(['ls', '--all', '--json'], timeoutMs);
   if (result.status !== 0) return [];
   return parse(result)?.terminals ?? [];
 }

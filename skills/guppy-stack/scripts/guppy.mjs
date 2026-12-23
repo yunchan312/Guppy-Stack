@@ -1,23 +1,23 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { asList, now, parseArgs, readJSON, readText, writeFileAtomic, writeJSON } from './lib/util.mjs';
 import { createRun, freshStages, guppyHome, loadRun, resolveRunDir, rewindTo, saveRun, withLog, hostSessionId } from './lib/state.mjs';
-import { DEFAULT_PLAYBOOK, PLAYBOOKS, findPlaybook, playbookOf, stageKeys, stageLabel } from './lib/playbooks.mjs';
+import { DEFAULT_PLAYBOOK, PLAYBOOKS, findPlaybook, playbookFor, playbookOf, stageKeys, stageLabel } from './lib/playbooks.mjs';
 import { headSha, takeBaseline } from './lib/scope.mjs';
-import { advance, runChecks } from './lib/advance.mjs';
+import { advance, runChecks, setVerdictAside } from './lib/advance.mjs';
 import { reportPath, writeReport } from './lib/report.mjs';
-import { blockedReason, hcAvailable, isLive, killTerminal, listTerminals, spawnTerminal } from './lib/hc.mjs';
+import { blockedReason, herdrProblem, isLive, killTerminal, listTerminals, spawnTerminal } from './lib/hc.mjs';
+import { ROLES, configPath, configProblems, knowledgeBaseOf, loadConfig, readConfig, screenCheckLine } from './lib/config.mjs';
 import { sectionBody } from './lib/gates.mjs';
 import { readRunDoc, runDocPath, skeleton } from './lib/rundoc.mjs';
 import { stopHook } from './lib/stop-hook.mjs';
+import { folderTrust } from './lib/trust.mjs';
 import { materialPath, rebuildWiki, relatedRuns, wikiDir, wikiPagePath } from './lib/wiki.mjs';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ROLES = ['investigator', 'fixer', 'verifier'];
 const HYPOTHESIS_STATUSES = ['open', 'adopted', 'rejected', 'inconclusive'];
 
 const fail = (message) => {
@@ -25,12 +25,6 @@ const fail = (message) => {
 };
 const need = (flags, key) => (typeof flags[key] === 'string' && flags[key].trim() ? flags[key].trim() : fail(`--${key} 가 필요합니다.`));
 const splitList = (value) => asList(value).flatMap((item) => String(item).split(',')).map((item) => item.trim()).filter(Boolean);
-
-function loadConfig() {
-  const base = readJSON(path.join(SKILL_DIR, 'config.json'), { roles: {} });
-  const user = readJSON(path.join(guppyHome(), 'config.json'), {});
-  return { ...base, ...user, roles: { ...base.roles, ...(user.roles ?? {}) } };
-}
 
 /** Load the run, apply one change, save, and rebuild the report. */
 function mutate(flags, change) {
@@ -46,9 +40,20 @@ function openInBrowser(file) {
   spawn(opener, [file], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
 }
 
-const expandHome = (value) => (value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value);
-const playbookNames = () => Object.values(PLAYBOOKS).map((playbook) => playbook.key).join(' | ');
-const pickPlaybook = (name) => findPlaybook(name) ?? fail(`playbook 은 ${playbookNames()} 입니다.`);
+/** The playbooks this user can run. Those that write to the knowledge base need one. */
+const usablePlaybooks = (knowledgeBase) => Object.values(PLAYBOOKS).filter((playbook) => knowledgeBase || !playbook.needsKnowledge);
+
+function pickPlaybook(name, knowledgeBase) {
+  const playbook = findPlaybook(name) ?? fail(`playbook 은 ${usablePlaybooks(knowledgeBase).map(({ key }) => key).join(' | ')} 입니다.`);
+  if (playbook.needsKnowledge && !knowledgeBase) fail(`${playbook.label} 은(는) 지식베이스가 있어야 합니다. ${configPath()} 의 \`knowledgeBase\` 가 \`null\` 입니다.`);
+  return playbook;
+}
+
+/** Stop before a run exists when its sub-agents could not be started. */
+const requireHerdr = () => {
+  const problem = herdrProblem();
+  if (problem) fail(`guppy-stack 은 Herdr 가 있어야 씁니다. ${problem}`);
+};
 const describeStages = (state) => playbookOf(state).stages.map((stage) => stage.label);
 
 const flushMarker = () => path.join(guppyHome(), 'flushed.json');
@@ -69,38 +74,53 @@ function unflushedRuns(all) {
 const commands = {
   reports: ({ flags }) => unflushedRuns(Boolean(flags.all)),
 
+  /** Write the config file from the example when there is none, and say what still keeps a run from starting. */
+  setup() {
+    const file = configPath();
+    const created = readConfig() === null;
+    if (created) writeFileAtomic(file, readText(path.join(SKILL_DIR, 'config.example.json')));
+    const problems = configProblems(readConfig());
+    const next = created ? '예시 값으로 만들었습니다. `roles`, `knowledgeBase`, `screenCheck` 를 자기 환경에 맞게 고치세요.' : problems.length ? '위 항목을 고치세요.' : '고칠 것이 없습니다.';
+    return { config: file, created, problems, herdr: herdrProblem() ?? 'ok', next };
+  },
+
   /** The playbooks the orchestrator chooses from. */
-  playbooks: () => Object.values(PLAYBOOKS).map(({ key, label, when, stages }) => ({ key, label, when, stages: stages.map((stage) => stage.label) })),
+  playbooks: () => usablePlaybooks(knowledgeBaseOf(loadConfig())).map(({ key, label, when, stages }) => ({ key, label, when, stages: stages.map((stage) => stage.label) })),
 
   init({ flags }) {
     const goal = need(flags, 'goal');
-    const playbook = typeof flags.playbook === 'string' ? pickPlaybook(flags.playbook) : PLAYBOOKS[DEFAULT_PLAYBOOK];
-    const cwd = path.resolve(typeof flags.cwd === 'string' ? flags.cwd : expandHome(playbook.defaultCwd ?? process.cwd()));
+    const config = loadConfig();
+    const knowledgeBase = knowledgeBaseOf(config);
+    const playbook = typeof flags.playbook === 'string' ? pickPlaybook(flags.playbook, knowledgeBase) : PLAYBOOKS[DEFAULT_PLAYBOOK];
+    requireHerdr();
+    const cwd = path.resolve(typeof flags.cwd === 'string' ? flags.cwd : playbook.needsKnowledge ? knowledgeBase.path : process.cwd());
     if (!fs.existsSync(cwd)) fail(`작업 폴더가 없습니다: ${cwd}`);
     const { dir, state } = createRun({
       goal,
       cwd,
       playbook: playbook.key,
       target: flags.target === 'stack' ? 'stack' : 'project',
+      knowledge: Boolean(knowledgeBase),
       sessionId: hostSessionId(),
       terminalId: process.env.HC_TERMINAL_ID,
       baseline: takeBaseline(cwd),
     });
     const report = writeReport(dir, state);
     if (!flags['no-open'] && !process.env.GUPPY_NO_OPEN) openInBrowser(report);
-    return { run: state.id, playbook: playbook.key, guide: path.join(SKILL_DIR, 'playbooks', `${playbook.key}.md`), stages: describeStages(state), cwd, dir, doc: runDocPath(dir), report, wiki: wikiPagePath(state.id), wikiIndex: path.join(wikiDir(), 'index.md'), related: relatedRuns(cwd, state.id), ...(playbook.key === 'improve' ? { target: state.target, material: materialPath(state) } : {}), herdr: hcAvailable(), git: state.baseline.git };
+    return { run: state.id, playbook: playbook.key, guide: path.join(SKILL_DIR, 'playbooks', `${playbook.key}.md`), stages: describeStages(state), cwd, dir, doc: runDocPath(dir), report, wiki: wikiPagePath(state.id), wikiIndex: path.join(wikiDir(), 'index.md'), related: relatedRuns(cwd, state.id), ...(playbook.key === 'improve' ? { target: state.target, material: materialPath(state) } : {}), knowledgeBase, screenCheck: config.screenCheck, trusted: folderTrust(cwd, () => config.roles), git: state.baseline.git };
   },
 
   /** Change the playbook. Only before the first stage closes: after that the run has work shaped by the old one. */
   switch({ flags }) {
-    const playbook = pickPlaybook(need(flags, 'to'));
+    const knowledgeBase = knowledgeBaseOf(loadConfig());
+    const playbook = pickPlaybook(need(flags, 'to'), knowledgeBase);
     const reason = need(flags, 'reason');
     const { state } = mutate(flags, (current, dir) => {
       if (current.stage !== stageKeys(current)[0]) fail('첫 단계를 닫은 뒤에는 playbook 을 바꿀 수 없습니다. `halt` 하고 새 실행을 시작하세요.');
-      if (playbook.defaultCwd && path.resolve(expandHome(playbook.defaultCwd)) !== current.cwd) fail(`${playbook.label} 은(는) 작업 폴더가 달라 새 실행으로 시작해야 합니다 (\`init --playbook ${playbook.key}\`).`);
+      if (playbook.needsKnowledge && knowledgeBase.path !== current.cwd) fail(`${playbook.label} 은(는) 작업 폴더가 달라 새 실행으로 시작해야 합니다 (\`init --playbook ${playbook.key}\`).`);
       const brief = { ...current.brief, scope: current.brief.scope.length ? current.brief.scope : [...(playbook.defaultScope ?? [])] };
       const switched = { ...current, playbook: playbook.key, stage: playbook.stages[0].key, stages: freshStages(playbook.key, now()), brief };
-      writeFileAtomic(runDocPath(dir), skeleton(playbook.key, readText(runDocPath(dir))));
+      writeFileAtomic(runDocPath(dir), skeleton(playbookFor(playbook.key, current.knowledge), readText(runDocPath(dir))));
       return withLog(switched, `playbook 변경 → ${playbook.label} — ${reason}`);
     });
     return { playbook: state.playbook, guide: path.join(SKILL_DIR, 'playbooks', `${state.playbook}.md`), stages: describeStages(state) };
@@ -177,10 +197,11 @@ const commands = {
 
   back({ flags }) {
     const reason = need(flags, 'reason');
-    const { state } = mutate(flags, (current) => {
+    const { state } = mutate(flags, (current, dir) => {
       const keys = stageKeys(current);
       const to = keys.includes(flags.to) ? flags.to : fail(`--to 는 ${keys.join(' | ')} 입니다.`);
       if (keys.indexOf(to) >= keys.indexOf(current.stage)) fail('앞 단계로만 되돌아갈 수 있습니다.');
+      setVerdictAside(dir, current);
       return rewindTo(current, to, reason);
     });
     return { stage: state.stage };
@@ -197,15 +218,16 @@ const commands = {
   },
 
   'accept-head'({ flags }) {
-    const { state } = mutate(flags, (current) => withLog({ ...current, baseline: { ...current.baseline, head: headSha(current.cwd) } }, '사람이 한 커밋을 기준으로 받아들임'));
+    // Before the build has closed once, the commit cannot hold this run's change.
+    const { state } = mutate(flags, (current) => withLog({ ...current, baseline: { ...current.baseline, head: headSha(current.cwd), acceptedCommit: Boolean(current.built) } }, '사람이 한 커밋을 기준으로 받아들임'));
     return { head: state.baseline.head };
   },
 
   spawn({ flags, positional }) {
     const role = ROLES.includes(positional[0]) ? positional[0] : fail(`역할은 ${ROLES.join(' | ')} 입니다.`);
     const task = need(flags, 'task');
-    if (!hcAvailable()) fail('Herdr 터미널 안이 아니거나 hc 를 쓸 수 없습니다. 이 실행에서는 내장 subagent 로 같은 역할 문서를 읽혀 진행하세요.');
-    const roleConfig = loadConfig().roles[role] ?? fail(`config.json 에 ${role} 역할이 없습니다.`);
+    const config = loadConfig();
+    requireHerdr();
     const { extra } = mutate(flags, (current, dir) => {
       const terminals = new Map(listTerminals().map((terminal) => [terminal.address, terminal]));
       const liveFixers = current.children.filter((child) => child.role === 'fixer' && isLive(terminals.get(child.address)));
@@ -224,9 +246,10 @@ const commands = {
         `보고 파일: ${reportFile}`,
         `부모 터미널: ${process.env.HC_TERMINAL_ID}`,
         `건드려도 되는 범위: ${current.brief.scope.join(', ') || '(없음)'}`,
+        `화면 확인 도구: ${screenCheckLine(config)}`,
         `과제: ${task}`,
       ].join('\n');
-      const info = spawnTerminal({ name, cwd: current.cwd, labels: { run: current.id, role }, argv: roleConfig.argv, firstMessage });
+      const info = spawnTerminal({ name, cwd: current.cwd, labels: { run: current.id, role }, argv: config.roles[role].argv, firstMessage });
       const child = { name, role, address: info.address, task, report, startedMs: now() };
       return {
         state: withLog({ ...current, children: [...current.children, child] }, `${role} 시작: ${name} (${info.address})`),

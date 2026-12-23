@@ -1,9 +1,10 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { FAILS_BEFORE_PREMISE, MAX_ATTEMPTS, completeStage, failsSincePremise, rewindTo, withLog } from './state.mjs';
-import { SUMMARY, playbookOf, stageLabel, stageOfType, stageSpec } from './playbooks.mjs';
+import { SUMMARY, playbookOf, stageKeys, stageLabel, stageOfType, stageSpec } from './playbooks.mjs';
 import * as gates from './gates.mjs';
-import { gitFacts } from './scope.mjs';
-import { listFiles, now, readText, sh, tail } from './util.mjs';
+import { changedAfterBuild, gitFacts, takeBuilt } from './scope.mjs';
+import { listFiles, mtimeMs, now, readText, sh, tail } from './util.mjs';
 import { evidenceSince, evidenceDir, verdictPath } from './report.mjs';
 import { runDocPath } from './rundoc.mjs';
 
@@ -21,7 +22,7 @@ function hintFor(state, key) {
     rootCause: () => `run.md 의 ${sectionList(gate.headings)} 절에 \`Root cause: <X> because <Y>\` 와 근거를 쓰세요. 보고하되 멈추지 않습니다.`,
     sections: () => `run.md 의 ${sectionList([...(gate.summary ? [SUMMARY] : []), ...gate.headings])} 절을 채우세요.${gate.verdict ? ' `## 판정` 에 `VERDICT: PASS|FAIL` 한 줄이 있어야 합니다.' : ''}${gate.summary ? ' 요약은 5줄 이하, 결론부터.' : ''}`,
     changes: () => `쓰는 에이전트를 하나만 띄워 범위 안에서 바꾸게 하고(\`spawn fixer\`), run.md 의 ${sectionList(gate.headings)} 절에 무엇을 왜 바꿨는지 쓰세요.`,
-    verify: () => 'verifier 를 띄워 완료 기준을 판정하게 하세요. verify.md 에 `VERDICT: PASS|FAIL` 이 있어야 합니다.',
+    verify: () => 'verifier 를 띄워 완료 기준을 판정하게 하세요. verify.md 에 `VERDICT: PASS|FAIL|BLOCKED` 가 있어야 하고, PASS 라야 닫힙니다.',
   }[gate.type];
   return `「${spec.label}」: ${todo ? todo() : ''} 자세한 절차는 playbooks/${playbookOf(state).key}.md.`;
 }
@@ -47,7 +48,9 @@ function advanceVerify(dir, state, gate, { timeoutSeconds }) {
   const allowCommit = Boolean(playbookOf(state).allowCommit);
   const verify = readText(verdictPath(dir));
   const git = gitFacts(state.cwd, state.baseline);
-  const notReady = gates.verifyPreconditions(state, { verify, git, allowCommit });
+  // Set aside at once: while verify.md is there, the next verifier looks finished.
+  const verdictFile = gates.isBlocked(verify) ? setVerdictAside(dir, state) : undefined;
+  const notReady = gates.verifyPreconditions(state, { verify, git, allowCommit, changedAfterBuild: changedAfterBuild(state), verdictFile });
   if (notReady.length > 0) return { state, problems: notReady };
 
   const checks = runChecks(state, timeoutSeconds);
@@ -55,11 +58,30 @@ function advanceVerify(dir, state, gate, { timeoutSeconds }) {
   const failures = gates.verifyFailures(state, { verify, checkResults: checks, evidenceSinceFix: evidenceSince(dir, changedAtMs), evidenceWithoutRepro: gate.evidenceWithoutRepro });
   const attempt = { n: state.attempts.length + 1, ms: now(), result: failures.length === 0 ? 'pass' : 'fail', checks, failures };
   const recorded = { ...state, attempts: [...state.attempts, attempt] };
-  if (failures.length === 0) return { state: recorded, problems: [] };
+  if (failures.length === 0) return { state: recorded.built ? { ...recorded, ...takeBuilt(state.cwd) } : recorded, problems: [] };
 
   // Keep the failed verdict for the record; the next attempt needs a fresh one.
   fs.renameSync(verdictPath(dir), verdictPath(dir, attempt.n));
   return { state: afterFailedAttempt(recorded, gate, readText(runDocPath(dir))), problems: failures, handled: true };
+}
+
+/**
+ * Going back makes the verdict in verify.md an old one, and a BLOCKED one judges nothing, so neither may stay there.
+ * It is renamed, never deleted: under its attempt number when that attempt judged it, otherwise under a free name.
+ * Returns the new name.
+ */
+export function setVerdictAside(dir, state) {
+  const file = verdictPath(dir);
+  if (!fs.existsSync(file)) return '';
+  const last = state.attempts.at(-1);
+  const judged = last && mtimeMs(file) <= last.ms && !fs.existsSync(verdictPath(dir, last.n));
+  let target = judged ? verdictPath(dir, last.n) : '';
+  for (let n = 1; !target; n += 1) {
+    const free = path.join(dir, `verify.unjudged-${n}.md`);
+    if (!fs.existsSync(free)) target = free;
+  }
+  fs.renameSync(file, target);
+  return path.basename(target);
 }
 
 function afterFailedAttempt(state, gate, doc) {
@@ -81,6 +103,21 @@ function premiseProblems(dir, state, gate) {
   return state.stage === premiseStage ? gates.gatePremise(state, readText(runDocPath(dir))) : [];
 }
 
+/** Stages after the verify stage rest on its verdict. */
+function isAfterVerify(state) {
+  const verify = stageOfType(state, 'verify');
+  const keys = stageKeys(state);
+  return Boolean(verify) && keys.indexOf(state.stage) > keys.indexOf(verify.key);
+}
+
+function closeChanges(state, gate, doc, git) {
+  const allowCommit = Boolean(playbookOf(state).allowCommit);
+  const problems = gates.gateChanges(state, { doc, heading: gate.headings[0], git, allowCommit });
+  // Playbooks that may commit work in a folder other sessions also write to, so theirs is not compared later.
+  const isCompared = problems.length === 0 && git.git && !allowCommit;
+  return { state: isCompared ? { ...state, ...takeBuilt(state.cwd) } : state, problems };
+}
+
 function runGate(dir, state, gate, options) {
   const doc = readText(runDocPath(dir));
   const git = () => gitFacts(state.cwd, state.baseline);
@@ -96,9 +133,9 @@ function runGate(dir, state, gate, options) {
     case 'rootCause':
       return { state, problems: gates.gateDiagnosis(doc, gate.headings[0]) };
     case 'sections':
-      return { state, problems: [...gates.gateSections(doc, gate.headings), ...(gate.summary ? gates.gateSummary(doc) : []), ...(gate.verdict ? gates.gateVerdict(doc) : []), ...(gate.noChanges ? gates.gateUntouched(git()) : [])] };
+      return { state, problems: [...gates.gateSections(doc, gate.headings), ...(gate.summary ? gates.gateSummary(doc) : []), ...(gate.verdict ? gates.gateVerdict(doc) : []), ...(gate.noChanges ? gates.gateUntouched(git()) : []), ...(isAfterVerify(state) ? gates.gateBuiltUnchanged(state, changedAfterBuild(state)) : [])] };
     case 'changes':
-      return { state, problems: gates.gateChanges(state, { doc, heading: gate.headings[0], git: git(), allowCommit: Boolean(playbookOf(state).allowCommit) }) };
+      return closeChanges(state, gate, doc, git());
     default:
       throw new Error(`알 수 없는 통과 조건: ${gate.type}`);
   }

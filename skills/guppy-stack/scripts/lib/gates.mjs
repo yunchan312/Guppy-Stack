@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { splitSections } from './md.mjs';
-import { SUMMARY } from './playbooks.mjs';
+import { SUMMARY, stageOfType } from './playbooks.mjs';
 import { outOfScope } from './scope.mjs';
 
 /**
@@ -15,6 +15,10 @@ const hasSection = (text, heading) => sectionBody(text, heading).length > 0;
 
 export const ROOT_CAUSE_RE = /^Root cause:\s*\S.*\sbecause\s+\S.*/im;
 export const VERDICT_RE = /^VERDICT:\s*(PASS|FAIL)\b/m;
+/** Only the verifier may also say it could not judge. */
+const VERIFIER_VERDICT_RE = /^VERDICT:\s*(PASS|FAIL|BLOCKED)\b/m;
+const verifierVerdict = (verify) => verify.match(VERIFIER_VERDICT_RE)?.[1] ?? '';
+export const isBlocked = (verify) => verifierVerdict(verify) === 'BLOCKED';
 
 const SUMMARY_MAX_LINES = 5;
 const SUMMARY_MAX_CHARS = 140;
@@ -158,7 +162,8 @@ function gitProblems(state, git, allowCommit = false) {
 export function gateChanges(state, { doc, heading, git, allowCommit = false }) {
   const problems = gitProblems(state, git, allowCommit);
   problems.push(...gateSections(doc, [heading]));
-  if (git.git && changedFiles(git, allowCommit).length === 0) problems.push('바뀐 파일이 없습니다.');
+  // A person may have committed the run's change and moved the baseline past it (`accept-head`).
+  if (git.git && !state.baseline?.acceptedCommit && changedFiles(git, allowCommit).length === 0) problems.push('바뀐 파일이 없습니다.');
   return problems;
 }
 
@@ -169,11 +174,20 @@ export function gateUntouched(git) {
   return touched.length > 0 || git.headMoved ? [`읽기만 하는 실행인데 작업 폴더가 바뀌었습니다: ${touched.join(', ') || '커밋 발생'}. 되돌리세요.`] : [];
 }
 
-/** Problems that mean "not ready to judge yet" — they do not count as a failed attempt. */
-export function verifyPreconditions(state, { verify, git, allowCommit = false }) {
-  const problems = gitProblems(state, git, allowCommit);
+/** A verdict covers the code as it was when the build stage closed. `changed` lists the files that differ from it now. */
+export function gateBuiltUnchanged(state, changed) {
+  if (changed.length === 0) return [];
+  const { retryTo } = stageOfType(state, 'verify').gate;
+  return [`구현을 닫은 뒤 파일이 바뀌었습니다: ${changed.join(', ')}. 확인하지 않은 내용입니다. \`back --to ${retryTo} --reason "…"\` 으로 돌아가 구현을 다시 닫고 verifier 를 새로 띄우세요. 검사가 만드는 파일이면 \`.gitignore\` 에 넣거나 범위에서 빼세요.`];
+}
+
+/** Problems that mean "not ready to judge yet" — they do not count as a failed attempt. `verdictFile` is where the verdict is kept now. */
+export function verifyPreconditions(state, { verify, git, allowCommit = false, changedAfterBuild = [], verdictFile = 'verify.md' }) {
+  const problems = [...gitProblems(state, git, allowCommit), ...gateBuiltUnchanged(state, changedAfterBuild)];
+  const verdict = verifierVerdict(verify);
   if (!filled(verify)) problems.push('verify.md 가 없습니다. verifier 가 판정을 써야 합니다.');
-  else if (!VERDICT_RE.test(verify)) problems.push('verify.md 에 `VERDICT: PASS` 또는 `VERDICT: FAIL` 줄이 없습니다.');
+  else if (!verdict) problems.push('verify.md 에 `VERDICT: PASS`, `VERDICT: FAIL`, `VERDICT: BLOCKED` 중 한 줄이 없습니다.');
+  else if (isBlocked(verify)) problems.push(`verifier 판정이 BLOCKED 입니다. 환경 때문에 확인하지 못했고 실패로 세지 않습니다. 판정은 ${verdictFile} 로 치웠습니다. 거기 적힌 막힌 것을 풀고 verifier 를 새로 띄우거나, 사람이 필요하면 \`pause --reason "…"\` 으로 멈추세요.`);
   return problems;
 }
 
@@ -182,7 +196,7 @@ export function verifyFailures(state, { verify, checkResults, evidenceSinceFix, 
   const failures = [];
   const red = checkResults.filter((result) => result.code !== 0);
   if (red.length > 0) failures.push(`실패한 검사: ${red.map((r) => `${r.name}(exit ${r.code})`).join(', ')}.`);
-  if (verify.match(VERDICT_RE)?.[1] === 'FAIL') failures.push('verifier 판정이 FAIL 입니다.');
+  if (verifierVerdict(verify) === 'FAIL') failures.push('verifier 판정이 FAIL 입니다.');
   const hasRepro = state.checks.some((check) => check.kind === 'repro');
   if (evidenceWithoutRepro && !hasRepro && evidenceSinceFix === 0) failures.push('명령으로 확인하는 검사가 없는 실행인데 변경 뒤의 증거가 evidence/ 에 없습니다.');
   return failures;

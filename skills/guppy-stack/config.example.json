@@ -4,5 +4,7 @@
     "fixer": { "argv": ["claude", "--permission-mode", "auto", "--model", "opus"] },
     "verifier": { "argv": ["claude", "--permission-mode", "auto", "--model", "sonnet"] }
   },
-  "checkTimeoutSeconds": 600
+  "checkTimeoutSeconds": 600,
+  "knowledgeBase": null,
+  "screenCheck": null
 }
